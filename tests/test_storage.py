@@ -8,7 +8,7 @@ from core.contracts import ToolResult
 from core.job import JobKind,JobState
 from storage.database import Database
 from storage.repositories import SQLiteJobRepository
-from tests.test_p4_api import BODY
+from tests.test_api import BODY
 from tests.test_import_tool import FakeIntermagnetSource
 
 
