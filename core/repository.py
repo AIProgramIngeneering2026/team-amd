@@ -31,6 +31,40 @@ class JobRepository(Protocol):
         ...
 
 
+def request_signature(
+    operation,
+    idempotency_key,
+    parameters,
+):
+    if (
+        not isinstance(idempotency_key, str)
+        or not idempotency_key.strip()
+    ):
+        raise DomainError(
+            "invalid_parameters",
+            "Idempotency key is required",
+            {"field": "idempotency_key"},
+        )
+
+    try:
+        return json.dumps(
+            {
+                "operation": operation,
+                "parameters": parameters,
+            },
+            sort_keys=True,
+            ensure_ascii=False,
+            allow_nan=False,
+        )
+
+    except (TypeError, ValueError):
+        raise DomainError(
+            "invalid_parameters",
+            "Parameters must be JSON-compatible",
+            {"field": "parameters"},
+        ) from None
+
+
 class InMemoryJobRepository:
 
     def __init__(self):
@@ -38,39 +72,7 @@ class InMemoryJobRepository:
         self._keys: Dict[str, Tuple[str, str]] = {}
         self._lock = Lock()
 
-    def _request_signature(
-        self,
-        operation,
-        idempotency_key,
-        parameters,
-    ):
-        if (
-            not isinstance(idempotency_key, str)
-            or not idempotency_key.strip()
-        ):
-            raise DomainError(
-                "invalid_parameters",
-                "Idempotency key is required",
-                {"field": "idempotency_key"},
-            )
-
-        try:
-            return json.dumps(
-                {
-                    "operation": operation,
-                    "parameters": parameters,
-                },
-                sort_keys=True,
-                ensure_ascii=False,
-                allow_nan=False,
-            )
-
-        except (TypeError, ValueError):
-            raise DomainError(
-                "invalid_parameters",
-                "Parameters must be JSON-compatible",
-                {"field": "parameters"},
-            ) from None
+    _request_signature = staticmethod(request_signature)
 
     def find_existing(
         self,

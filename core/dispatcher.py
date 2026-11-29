@@ -1,4 +1,5 @@
 from copy import deepcopy
+from contextlib import nullcontext
 from typing import Any, Dict, Optional, Union
 from core.contracts import Tool, ToolResult
 from core.errors import DomainError
@@ -13,10 +14,12 @@ class Dispatcher:
         registry: Registry,
         repository: JobRepository,
         executor=None,
+        unit_of_work=None,
     ):
         self._registry = registry
         self._repository = repository
         self._executor = executor
+        self._uow = unit_of_work
 
     def dispatch(
         self,
@@ -95,14 +98,20 @@ class Dispatcher:
                     parameters,
                 )
             except Exception:
-                job.fail(
-                    DomainError(
-                        "internal_error",
-                        "Unable to schedule Job",
-                    )
-                )
+                self._fail(job, DomainError("internal_error", "Unable to schedule Job"))
 
-        return job
+        return self._repository.get(job.id) if self._uow else job
+
+    def _save(self, job, previous):
+        if self._uow:
+            self._uow.save_state(job, previous)
+
+    def _fail(self, job, error):
+        if self._uow:
+            job = self._repository.get(job.id)
+        previous = job.state
+        job.fail(error)
+        self._save(job, previous)
 
     def _execute_job(
         self,
@@ -111,36 +120,24 @@ class Dispatcher:
         parameters: Dict[str, Any],
     ) -> None:
 
+        previous = job.state
         job.start()
+        self._save(job, previous)
 
         try:
-            result = tool.execute(
-                parameters,
-                job_id=job.id,
-            )
-
-            if (
-                not isinstance(result, ToolResult)
-                or not isinstance(result.dataset_id, str)
-                or not result.dataset_id.strip()
-            ):
-                raise DomainError(
-                    "internal_error",
-                    "Tool returned no valid dataset ID",
-                )
-
-            job.complete(result.dataset_id)
-
+            with self._uow.transaction() if self._uow else nullcontext():
+                result = tool.execute(parameters, job_id=job.id)
+                if (not isinstance(result, ToolResult)
+                        or not isinstance(result.dataset_id, str)
+                        or not result.dataset_id.strip()):
+                    raise DomainError("internal_error", "Tool returned no valid dataset ID")
+                previous = job.state
+                job.complete(result.dataset_id)
+                self._save(job, previous)
         except DomainError as error:
-            job.fail(error)
-
+            self._fail(job, error)
         except Exception:
-            job.fail(
-                DomainError(
-                    "internal_error",
-                    "Tool execution failed",
-                )
-            )
+            self._fail(job, DomainError("internal_error", "Tool execution failed"))
 
     def get_job(self, job_id: str) -> Job:
         return self._repository.get(job_id)
@@ -157,6 +154,7 @@ class Dispatcher:
 
         for job in self._repository.all():
 
+            previous = job.state
             if job.state == JobState.CREATED:
                 job.fail(
                     DomainError(
@@ -164,6 +162,7 @@ class Dispatcher:
                         "Job was interrupted before execution",
                     )
                 )
+                self._save(job, previous)
                 recovered += 1
 
             elif job.state in {
@@ -171,6 +170,7 @@ class Dispatcher:
                 JobState.PROCESSING,
             }:
                 job.interrupt()
+                self._save(job, previous)
                 recovered += 1
 
         return recovered
