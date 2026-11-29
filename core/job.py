@@ -115,3 +115,13 @@ class Job:
             )
 
             self._state = JobState.FAILED
+
+    @classmethod
+    def restore(cls, job_id, kind, state, dataset_id=None, error=None):
+        """Rehydrate a persisted snapshot; not a public state transition."""
+        job = cls(kind)
+        job._id = job_id
+        job._state = JobState(state)
+        job._dataset_id = dataset_id
+        job._error = error
+        return job
