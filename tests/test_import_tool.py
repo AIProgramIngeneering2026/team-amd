@@ -1,5 +1,7 @@
 import json
 import unittest
+from dataclasses import replace
+from unittest.mock import patch
 
 from core.datasets import InMemoryDatasetRepository
 from core.dispatcher import Dispatcher
@@ -249,6 +251,64 @@ class TestImportTool(unittest.TestCase):
         )
 
         self.assertEqual(self.datasets.all(), [])
+
+    def test_import_when_source_recovers_on_second_attempt_saves_one_dataset(self):
+        source = FakeIntermagnetSource()
+        response = source.fetch(self.parameters)
+        self.register_source(source)
+
+        with patch.object(source, "fetch", side_effect=[TimeoutError(), response]) as fetch:
+            job = self.run_import()
+
+        self.assertEqual(fetch.call_count, 2)
+        self.assertEqual(job.state, JobState.COMPLETED)
+        self.assertIsNone(job.error)
+        datasets = self.datasets.all()
+        self.assertEqual([dataset.dataset_id for dataset in datasets], [job.dataset_id])
+        self.assertEqual(datasets[0].record_count, 2)
+
+    def test_import_with_failed_hapi_status_retries_only_unavailable_source(self):
+        source = FakeIntermagnetSource()
+        self.register_source(source)
+        cases = (
+            (1500, "intermagnet_unavailable", 2),
+            (1300, "intermagnet_invalid_response", 1),
+        )
+
+        for status, error_code, attempts in cases:
+            with self.subTest(status=status):
+                source.status = status
+                previous_calls = source.calls
+
+                job = self.run_import(key=f"hapi-{status}")
+
+                self.assertEqual(job.state, JobState.FAILED)
+                self.assertEqual(job.error.code, error_code)
+                self.assertIsNone(job.dataset_id)
+                self.assertEqual(source.calls - previous_calls, attempts)
+                self.assertEqual(self.datasets.all(), [])
+
+    def test_import_with_inconsistent_hapi_data_rejects_result_without_saving(self):
+        source = FakeIntermagnetSource()
+        response = source.fetch(self.parameters)
+        self.register_source(source)
+        cases = (
+            ("dataset_id", replace(response, dataset_id="")),
+            ("metadata", replace(response, metadata=[])),
+            ("status", replace(response, body=json.dumps({"status": {"code": 1201}, "data": []}))),
+            ("records", replace(response, body=json.dumps({"status": {"code": 1200}, "data": [1]}))),
+        )
+
+        for field, invalid_response in cases:
+            with self.subTest(field=field):
+                with patch.object(source, "fetch", return_value=invalid_response) as fetch:
+                    job = self.run_import(key=f"hapi-{field}")
+
+                self.assertEqual(job.state, JobState.FAILED)
+                self.assertEqual(job.error.code, "intermagnet_invalid_response")
+                self.assertIsNone(job.dataset_id)
+                self.assertEqual(self.datasets.all(), [])
+                fetch.assert_called_once()
 
     def test_idempotent_import(self):
         source = FakeIntermagnetSource()
