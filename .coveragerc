@@ -1,0 +1,14 @@
+[run]
+branch = True
+source =
+    api
+    core
+    storage
+    tools
+
+[report]
+precision = 2
+show_missing = True
+
+[json]
+output = coverage.json
