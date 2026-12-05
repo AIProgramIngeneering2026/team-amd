@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from fastapi.testclient import TestClient
 from api.app import create_app
+from core.job import JobKind
 from tests.test_import_tool import FakeIntermagnetSource
 
 BODY = {'operation':'import','parameters':{'observatoryId':'ARS','publicationState':'adjusted',
@@ -100,6 +101,75 @@ class TestP4API(unittest.TestCase):
         body=copy.deepcopy(BODY); body['parameters']['observatoryId']='KAK'
         self.assert_error(self.post(body),422,'idempotency_conflict')
         self.assertEqual(self.source.calls,1)
+
+    def test_create_job_when_request_is_repeated_returns_original_receipt(self):
+        first = self.post()
+        repeated = self.post(copy.deepcopy(BODY))
+        jobs = self.app.state.jobs.all()
+        datasets = self.app.state.datasets.all()
+
+        self.assertEqual(first.status_code, 201, first.text)
+        self.assertEqual(repeated.status_code, 201, repeated.text)
+        self.assertEqual(repeated.json(), first.json())
+        self.assertEqual(first.json()["status"], "Created")
+        self.assertEqual([job.id for job in jobs], [first.json()["jobId"]])
+        self.assertEqual([dataset.job_id for dataset in datasets], [first.json()["jobId"]])
+        self.assertEqual(self.source.calls, 1)
+
+    def test_job_result_when_job_is_still_running_returns_conflict(self):
+        jobs = self.app.state.jobs
+        job, _ = jobs.get_or_create("import", "running", {}, JobKind.IMPORT)
+        previous = job.state
+        job.start()
+        jobs.save_state(job, previous)
+
+        status = self.client.get(f"/v1/jobs/{job.id}")
+        result = self.client.get(f"/v1/jobs/{job.id}/result")
+
+        self.assertEqual(status.status_code, 200, status.text)
+        self.assertEqual(status.json()["status"], "Downloading")
+        self.assert_error(result, 409, "result_not_ready")
+
+    def test_job_when_source_fails_exposes_the_documented_error(self):
+        cases = (
+            ("malformed", 502, "intermagnet_invalid_response", 1),
+            ("unavailable", 503, "intermagnet_unavailable", 2),
+        )
+        for mode, status_code, error_code, attempts in cases:
+            with self.subTest(mode=mode):
+                self.source.malformed = mode == "malformed"
+                self.source.unavailable = mode == "unavailable"
+                previous_calls = self.source.calls
+
+                receipt = self.post(key=mode)
+                job_path = f"/v1/jobs/{receipt.json()['jobId']}"
+                status = self.client.get(job_path)
+                result = self.client.get(f"{job_path}/result")
+
+                self.assertEqual(receipt.status_code, 201, receipt.text)
+                self.assertEqual(status.status_code, 200, status.text)
+                self.assertEqual(status.json()["status"], "Failed")
+                self.assertEqual(status.json()["error"]["code"], error_code)
+                self.assert_error(result, status_code, error_code)
+                self.assertEqual(self.source.calls - previous_calls, attempts)
+                self.assertEqual(self.app.state.datasets.all(), [])
+
+    def test_dataset_query_when_id_matches_returns_saved_content(self):
+        receipt = self.post()
+        result = self.client.get(f"/v1/jobs/{receipt.json()['jobId']}/result")
+        dataset_id = result.json()["datasetId"]
+
+        detail = self.client.post(
+            "/v1/datasets/query", json={"datasetKind": "raw", "datasetId": dataset_id}
+        )
+        wrong_kind = self.client.post(
+            "/v1/datasets/query", json={"datasetKind": "processed", "datasetId": dataset_id}
+        )
+
+        self.assertEqual(detail.status_code, 200, detail.text)
+        self.assertEqual(detail.json(), result.json())
+        self.assertEqual(detail.json()["recordCount"], 2)
+        self.assert_error(wrong_kind, 404, "dataset_not_found")
 
     def test_bad_json_and_not_found(self):
         self.assert_error(self.client.post('/v1/jobs',content='{',headers={'Content-Type':'application/json','Idempotency-Key':'k'}),422)

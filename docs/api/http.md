@@ -38,4 +38,4 @@ SQLiteJobRepository и SQLiteDatasetRepository реализуют интерфе
 
 ## Проверки
 
-`python -m unittest discover -s tests -v` запускает прежние тесты ядра и проверки П4. Тесты используют временные SQLite-файлы и FakeIntermagnetSource; интернет не нужен. Н40 неприменимо к однопользовательскому локальному сервису, Н42 и Н44 — нет аккаунтов и служебных операций. Остальные нарушения проверяются в `tests/test_p4_api.py` и `tests/test_p4_storage.py`.
+`python -m unittest discover -s tests -v` запускает тесты ядра, HTTP API, SQLite и сквозной сценарий из [стратегии тестирования](../testing.md). Тесты используют временные SQLite-файлы и FakeIntermagnetSource. Сквозной тест открывает локальный порт. Н40 неприменимо к однопользовательскому локальному сервису, Н42 и Н44 — нет аккаунтов и служебных операций. Остальные сценарии проверяются в [test_api.py](../../tests/test_api.py) и [test_storage.py](../../tests/test_storage.py).
