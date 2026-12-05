@@ -51,18 +51,17 @@ class TestRegistry(unittest.TestCase):
             original,
         )
 
-    def test_invalid_operation_name(self):
-        with self.assertRaises(DomainError) as error:
-            self.registry.register("", FakeTool())
+    def test_register_with_non_string_or_blank_name_rejects_operation(self):
+        for name in (None, 7, "", " \t"):
+            with self.subTest(name=name):
+                tool = FakeTool()
 
-        self.assertEqual(
-            error.exception.code,
-            "invalid_parameters",
-        )
-        self.assertEqual(
-            error.exception.details["field"],
-            "operation",
-        )
+                with self.assertRaises(DomainError) as error:
+                    self.registry.register(name, tool)
+
+                self.assertEqual(error.exception.code, "invalid_parameters")
+                self.assertEqual(error.exception.details, {"field": "operation"})
+                self.assertEqual(self.registry.operations(), [])
 
     def test_operations_list(self):
         self.registry.register("import", FakeTool())

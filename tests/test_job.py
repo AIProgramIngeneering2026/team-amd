@@ -106,6 +106,63 @@ class TestJob(unittest.TestCase):
                 self.assertEqual(job.state, JobState.FAILED)
                 self.assert_rejected(job, job.start)
 
+    def test_complete_with_invalid_dataset_id_preserves_working_job(self):
+        for kind in JobKind:
+            for dataset_id in (None, 0, "", " \t"):
+                with self.subTest(kind=kind, dataset_id=dataset_id):
+                    job = Job(kind)
+                    job.start()
+                    working_state = job.state
+
+                    with self.assertRaises(DomainError) as error:
+                        job.complete(dataset_id)
+
+                    self.assertEqual(error.exception.code, "invalid_parameters")
+                    self.assertEqual(error.exception.details, {"field": "dataset_id"})
+                    self.assertEqual(job.state, working_state)
+                    self.assertIsNone(job.dataset_id)
+                    self.assertIsNone(job.error)
+
+    def test_job_after_completion_rejects_changes_to_result(self):
+        actions = (
+            (Job.complete, ("second-dataset",)),
+            (Job.fail, (DomainError("test_error", "Failure"),)),
+            (Job.interrupt, ()),
+        )
+
+        for action, args in actions:
+            with self.subTest(action=action.__name__):
+                job = Job(JobKind.IMPORT)
+                job.start()
+                job.complete("first-dataset")
+
+                with self.assertRaises(DomainError) as error:
+                    action(job, *args)
+
+                self.assertEqual(error.exception.code, "invalid_job_transition")
+                self.assertEqual(job.state, JobState.COMPLETED)
+                self.assertEqual(job.dataset_id, "first-dataset")
+                self.assertIsNone(job.error)
+
+    def test_job_after_failure_rejects_replacement_of_original_error(self):
+        original = DomainError("source_error", "Source failed")
+        replacement = DomainError("other_error", "Different failure")
+        actions = ((Job.fail, (replacement,)), (Job.interrupt, ()))
+
+        for action, args in actions:
+            with self.subTest(action=action.__name__):
+                job = Job(JobKind.PROCESS)
+                job.start()
+                job.fail(original)
+
+                with self.assertRaises(DomainError) as error:
+                    action(job, *args)
+
+                self.assertEqual(error.exception.code, "invalid_job_transition")
+                self.assertEqual(job.state, JobState.FAILED)
+                self.assertIs(job.error, original)
+                self.assertIsNone(job.dataset_id)
+
 
 if __name__ == "__main__":
     unittest.main()
