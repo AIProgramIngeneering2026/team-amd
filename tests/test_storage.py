@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from api.app import create_app
 from core.contracts import ToolResult
 from core.job import JobKind,JobState
+from storage import database
 from storage.database import Database
 from storage.repositories import SQLiteJobRepository
 from tests.test_api import BODY
@@ -25,6 +26,32 @@ class TestP4Storage(unittest.TestCase):
             tables={r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             self.assertTrue({'jobs','datasets','idempotency_keys','schema_migrations'} <= tables)
             self.assertEqual(con.execute('PRAGMA foreign_keys').fetchone()[0],1)
+
+    def test_migrations_when_sql_is_incomplete_roll_back_schema_and_ledger(self):
+        migrations = Path(self.temp.name) / "migrations"
+        migrations.mkdir()
+        first = migrations / "001_initial.sql"
+        first.write_text("CREATE TABLE test_rows (id INTEGER PRIMARY KEY);\n", encoding="utf-8")
+        second = migrations / "002_next.sql"
+        second.write_text("CREATE TABLE unfinished (id INTEGER", encoding="utf-8")
+        db = Database(self.path)
+
+        with patch.object(database, "__file__", str(migrations.parent / "database.py")):
+            with self.assertRaisesRegex(ValueError, "Incomplete SQL migration"):
+                db.migrate()
+            with db.transaction() as con:
+                names_after_failure = [r[0] for r in con.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )]
+            second.write_text("CREATE TABLE next_rows (id INTEGER PRIMARY KEY);\n", encoding="utf-8")
+            db.migrate()
+            with db.transaction() as con:
+                versions = [r[0] for r in con.execute(
+                    "SELECT version FROM schema_migrations ORDER BY version"
+                )]
+
+        self.assertEqual(names_after_failure, [])
+        self.assertEqual(versions, [1, 2])
 
     def test_restart_preserves_result_and_key(self):
         source=FakeIntermagnetSource()
