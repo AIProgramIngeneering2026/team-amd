@@ -122,9 +122,9 @@ class Dispatcher:
 
         previous = job.state
         job.start()
-        self._save(job, previous)
 
         try:
+            self._save(job, previous)
             with self._uow.transaction() if self._uow else nullcontext():
                 result = tool.execute(parameters, job_id=job.id)
                 if (not isinstance(result, ToolResult)
