@@ -3,6 +3,8 @@ __pycache__/
 *.py[cod]
 .venv/
 .pytest_cache/
+.coverage
+coverage.json
 *.sqlite3
 *.sqlite3-journal
 *.sqlite3-wal
