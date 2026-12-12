@@ -215,22 +215,24 @@ class ImportTool(Tool):
             else:
                 records = payload["data"]
 
-            if not isinstance(records, list):
-                raise ValueError()
-
-            if any(
-                not isinstance(row, list)
-                for row in records
-            ):
-                raise ValueError()
-
+            self._validate_records(records, response.metadata)
             return records
 
-        except (ValueError, TypeError, KeyError):
+        except (ValueError, TypeError, KeyError, RecursionError):
             raise DomainError(
                 "intermagnet_invalid_response",
                 "Invalid HAPI response body",
             ) from None
+
+    def _validate_records(self, records, metadata):
+        if not isinstance(records, list):
+            raise ValueError()
+        # Older sources may omit parameter metadata or provide names only.
+        parameters = metadata.get("parameters")
+        width = len(parameters) if isinstance(parameters, list) and parameters else None
+        if any(not isinstance(row, list) or (width is not None and len(row) != width)
+               for row in records):
+            raise ValueError()
 
     def _prepare_import(self, parameters, job_id):
 
@@ -310,11 +312,40 @@ class ImportTool(Tool):
         return self._save_import(*self._prepare_import(parameters, job_id))
 
 
+def _matches_shape(value, dimensions, depth=0):
+    if depth == len(dimensions):
+        return not isinstance(value, (list, dict))
+    return (
+        isinstance(value, list)
+        and len(value) == dimensions[depth]
+        and all(_matches_shape(item, dimensions, depth + 1) for item in value)
+    )
+
+
 class HttpImportTool(ImportTool):
     """Prepare network imports before opening the SQLite write transaction."""
 
     def _fetch(self, parameters):
         return self._fetch_once(parameters)
+
+    def _validate_records(self, records, metadata):
+        super()._validate_records(records, metadata)
+        # The HTTP adapter has already validated the parameter objects.
+        shapes = []
+        for parameter in metadata["parameters"]:
+            if "size" not in parameter:
+                shapes.append(())
+                continue
+            size = parameter["size"]
+            if not isinstance(size, list) or not size or any(
+                type(dimension) is not int or dimension < 1 for dimension in size
+            ):
+                raise ValueError()
+            shapes.append(size)
+
+        for row in records:
+            if any(not _matches_shape(value, shape) for value, shape in zip(row, shapes)):
+                raise ValueError()
 
     def prepare_execution(self, parameters, job_id):
         prepared = self._prepare_import(parameters, job_id)
