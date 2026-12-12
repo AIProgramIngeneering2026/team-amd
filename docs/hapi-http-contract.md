@@ -1,0 +1,99 @@
+# П6. Контракт HTTP-импорта INTERMAGNET
+
+База 8710708, Issue №37. Этот документ фиксирует границы трёх PR.
+
+## Интерфейсы
+
+| Граница | Сигнатура и гарантия |
+|---|---|
+| Создание приложения | `create_app(db_path=None, source=None)`. Явный `source` выигрывает у `AMD_HAPI_BASE_URL`. Пустая настройка выбирает DemoSource. Ошибка непустого URL обнаруживается при создании приложения |
+| Источник | `IntermagnetSource.fetch(parameters: Dict[str, Any]) -> HapiResponse`. DemoSource и внедрённые источники сохраняют прежние сигнатуру и поведение |
+| Ответ | `HapiResponse(dataset_id: str, status: int, metadata: Dict[str, Any], body: str, payload: Optional[Dict[str, Any]] = None)`. HTTP-адаптер задаёт разобранный payload из того же тела. Метаданные содержат заголовок HAPI без массива data. Позиционный вызов из четырёх аргументов сохраняется |
+| HTTP-адаптер | `HapiHttpSource(base_url: str, *, transport: Optional[httpx.AsyncBaseTransport] = None, attempt_timeout: float = 4.0, max_body_bytes: int = 8 * 1024 * 1024)`. Реализует `fetch` и предоставляет `async fetch_async(parameters) -> HapiResponse`. transport — явный тестовый seam |
+| Граница попытки | `async _attempt(client: httpx.AsyncClient, parameters: Dict[str, Any], timeout: float) -> HapiResponse`. Выполняет максимум один GET. Будущая политика вызывает этот метод с остатком бюджета. Клиент живёт внутри одной внешней операции |
+| Ошибка адаптера | `HapiHttpError(code: str, message: str, *, retryable: bool = False, retry_after: Optional[str] = None)` наследует DomainError. Только будущая политика читает retryable и сырой Retry-After. SQLite и публичный API используют прежние поля DomainError и не сериализуют транспортные сведения |
+| Подготовка | `Tool.prepare_execution(parameters: Dict[str, Any], job_id: str) -> Callable[[], ToolResult]`. Default откладывает прежний execute до транзакции. У HTTP-импорта подготовка выполняет I/O, строит результат в памяти и возвращает короткий вызов записи |
+
+`fetch` адаптера вызывается из синхронного FastAPI-обработчика, который выполняет AnyIO worker. Он использует `anyio.from_thread.run`, поддерживаемый из потока, созданного `anyio.to_thread.run_sync`. Для прямого вызова в асинхронном тесте доступен `await source.fetch_async(...)`; для обычного синхронного теста — `anyio.run(source.fetch_async, parameters)`. Произвольный поток и вызов из собственного event loop у синхронного метода выходят за этот контракт. Встроенный Dispatcher API работает синхронно без внешнего executor. Явно переданный HapiHttpSource выбирает тот же HTTP-вариант Tool, что и конфигурация URL. [AnyIO и worker threads](https://anyio.readthedocs.io/en/stable/threads.html)
+
+Зависимости HTTPX 0.28.1 (Python ≥3.8) и AnyIO 4.12.1 (Python ≥3.9) совместимы по метаданным пакетов с Python 3.9 и 3.13. Полный набор для обеих версий запускает CI репозитория. [HTTPX 0.28.1](https://pypi.org/project/httpx/0.28.1/) · [AnyIO 4.12.1](https://pypi.org/project/anyio/4.12.1/)
+
+## Запрос и профиль ответа
+
+Базовый адрес BGS — `https://imag-data.bgs.ac.uk/GIN_V1/hapi`. URL задаётся доверенной настройкой приложения, поддерживаются HTTPS и HTTP на loopback для fake. Query, fragment и userinfo в базовом URL отклоняются. Адаптер добавляет `/data`, отключает редиректы и использование настроек прокси из окружения, оставляет проверку TLS. GET отправляет dataset, start, stop, format=json, include=header. Код станции в dataset приводится к нижнему регистру, даты отправляются в UTC с Z. Публичные параметры и подпись идемпотентности сохраняются. [BGS HAPI](https://imag-data.bgs.ac.uk/GIN_V1/hapi) · [Каталог BGS](https://imag-data.bgs.ac.uk/GIN_V1/hapi/catalog) · [HAPI 3.1, data](https://github.com/hapi-server/data-specification/blob/master/hapi-3.1.0/HAPI-data-access-spec-3.1.0.md#37-data)
+
+Передаём `Accept: application/json` и `Accept-Encoding: identity`. В профиле П6 читается identity или отсутствующий Content-Encoding. Поэтому размер декодированного JSON равен размеру HTTP-тела после транспортного framing. Иное кодирование отклоняется до буферизации. Это ограничение клиента, реализующее предел без распаковки неограниченного чанка. Успешный ответ требует единственный `Content-Type: application/json`; регистр и параметры MIME допустимы. Content-Length, CORS и reason phrase HAPI-кодом не заменяют JSON status.
+
+Успех допускается только с HTTP 200, HAPI 3.1 или 3.1.0, целочисленным status.code (bool исключён), строковым status.message и кодом 1200/1201. Обязательны непустые строковые startDate/stopDate и массив parameters с первичным isotime и типами метаданных. С запрошенным include=header поле format обязательно и равно json. data — массив массивов; 1201 допускает только пустой массив, 1200 допускает пустой результат. Отклоняются невалидный UTF-8, дубликаты ключей, NaN, Infinity, не представимые конечным float числа и escaped одиночные surrogate, которые нельзя записать в SQLite UTF-8. Проверку ширины записи выполняет PR 6.3. [HAPI 3.1, метаданные и JSON](https://github.com/hapi-server/data-specification/blob/master/hapi-3.1.0/HAPI-data-access-spec-3.1.0.md#3743-json)
+
+## Классификация
+
+В 6.1/6.2 выполняется одна попытка даже при retryable=true. Таблица фиксирует политику допустимости для PR 6.4/6.5.
+
+| Событие | Доменный код | Допустимость повторной попытки |
+|---|---|---|
+| 200 + корректный HAPI 1200/1201 | Успех | Нет |
+| Обычный 4xx + известный 14xx | dataset_unavailable для 1406/1407, иначе intermagnet_request_rejected | Нет |
+| 401/403 и согласованный HAPI либо обычный ответ посредника | intermagnet_request_rejected | Нет |
+| 429 и согласованный HAPI либо обычный ответ посредника | intermagnet_unavailable | Нет |
+| 500 и согласованный HAPI 1500/1501 | intermagnet_unavailable | Да |
+| 502/503/504 и согласованный HAPI 1500/1501 либо распознаваемый ответ посредника | intermagnet_unavailable | Да |
+| Остальные 5xx, в том числе 501/505 при допустимом envelope | intermagnet_unavailable | Нет |
+| Таймаут connect/read или абсолютный дедлайн, явно типизированный сброс/обрыв соединения, временный DNS EAI_AGAIN | intermagnet_unavailable | Да |
+| Неизвестный ConnectError/ReadError, отказ TLS, постоянный DNS, write/pool timeout | intermagnet_unavailable | Нет |
+| Прочие 2xx, 3xx, неверный MIME, непонятный протокол, противоречие HTTP/HAPI, неизвестный HAPI-код или невалидный JSON/структура | intermagnet_invalid_response | Нет |
+
+Сначала проверяем допустимость HTTP и MIME, затем JSON и согласованность кодов. Для 401/403/429 и 5xx кроме 500 допустим ответ посредника без HAPI envelope с пустым типом, text/plain, text/html либо обычным JSON-объектом. JSON-подобное тело при неверном MIME отклоняется. Присутствие полей профиля HAPI (HAPI, parameters, data, format, startDate, stopDate) или объекта status с code требует полной проверки HAPI envelope и соответствия классу HTTP даже для посредника. Битый заявленный JSON не считается обычной временной ошибкой. Обычные 4xx и 500 требуют HAPI JSON. Ошибка HTTP framing без подтверждённой временной причины относится к нарушению протокола. Разрешение повтора ограничено перечисленными случаями, незнакомые коды не расширяют список. [HAPI 3.1, статусы](https://github.com/hapi-server/data-specification/blob/master/hapi-3.1.0/HAPI-data-access-spec-3.1.0.md#4-status-codes)
+
+Параметры будущей политики — 4 секунды на попытку, 8 секунд на внешнюю операцию, до двух попыток. Срок монотонный, включает паузу. Только для допустимого 503 сохраняется Retry-After. Допустимые delay-seconds и HTTP-date должны оставлять время для второй попытки. По умолчанию пауза 250 мс. Некорректный Retry-After и исчерпанный бюджет запрещают повтор. HTTPX timeout по фазам дополняется жёсткой отменой AnyIO. Срок проверяется после полного разбора ответа перед передачей результата. Поток закрывается при успехе, отказе, превышении лимита и отмене. [HTTPX Timeouts](https://www.python-httpx.org/advanced/timeouts/) · [RFC 9110, Retry-After](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.3)
+
+## Job, SQLite и fake
+
+Ключ и Job резервируются как прежде. Начальное рабочее состояние сохраняется внутри обработчика ошибок П4. Подготовка HTTP выполняется после начального перехода и вне write-транзакции результата. Единственный атомарный блок записывает Dataset и Completed. При ошибке подготовки внешний результат отсутствует; при сбое commit запись откатывается, Job становится Failed. Повтор с тем же ключом возвращает то же подтверждение, даже если оригинальный импорт ещё в работе. Другой payload с тем же ключом по-прежнему даёт конфликт до сети. Публичные OpenAPI и API остаются прежними.
+
+Предлагаемый API Митясова для будущего `tests/hapi_fake.py` фиксируется для обеих веток:
+
+```python
+@dataclass(frozen=True)
+class HapiFakeReply:
+    status: int
+    headers: Mapping[str, str]
+    body: bytes = b""
+    chunks: Optional[Tuple[bytes, ...]] = None
+    before_headers: Optional[threading.Event] = None
+    between_chunks: Optional[threading.Event] = None
+
+@dataclass(frozen=True)
+class HapiFakeRequest:
+    method: str
+    path: str
+    query: Mapping[str, Tuple[str, ...]]
+    headers: Mapping[str, str]
+
+class HapiFake:
+    def __init__(self, replies: Sequence[HapiFakeReply]) -> None: ...
+    def __enter__(self) -> "HapiFake": ...
+    def __exit__(self, exc_type, exc, tb) -> None: ...
+    @property
+    def base_url(self) -> str: ...
+    @property
+    def requests(self) -> Tuple[HapiFakeRequest, ...]: ...
+    def wait_for_requests(self, count: int, *, timeout: float = 5.0) -> bool: ...
+```
+
+Фикстура выдаёт адрес `http://127.0.0.1:<ephemeral>/hapi`. Запрос и ответ из очереди фиксируются под одним lock, уведомление происходит до ожидания управляющего события. Гейты отменяются teardown. Watchdog и shutdown с ограниченным временем защищают от застревания. Неожиданные запросы записываются и возвращают тестовый отказ. Нет фиксированных портов, внешней сети или ключей. Дедлайн и backoff тестируются с подставным монотонным временем, настенный watchdog используется только как щедрая верхняя граница. Отдельные случаи медленного ответа управляются событиями. Число внешних GET и состояние SQLite проверяются точно.
+
+Митясов запускает один и тот же интеграционный тест с отсутствующим F на состоянии после адаптера до проверки ширины и после её добавления. Ассерты, вход и fake-ответ одинаковы. RED выдаёт успешный Job и Dataset, GREEN — Failed, HTTP 502 и ноль новых Dataset при ровно одном GET. Для отчёта сохраняются SHA и вывод обоих запусков. Шмаков реализует цикл повторов только внутри fetch_async, использует _attempt и классификацию выше. Общий транспорт владеет одним клиентом. Demo и прежний программный fake сохраняют прежние повторы. Ветка HTTP-импорта обходит legacy-цикл.
+
+## Запуск
+
+```bash
+python -m pip install -r requirements-dev.txt
+python -m unittest discover -s tests -p "test_hapi_*.py" -v
+python -m coverage run -m unittest discover -s tests -v
+python -m coverage report
+python -m coverage json
+python scripts/check_coverage.py
+```
+
+Для ручной проверки BGS задайте `AMD_HAPI_BASE_URL=https://imag-data.bgs.ac.uk/GIN_V1/hapi` при запуске приложения. URL fake подставляется тем же параметром. Живой ответ BGS подтверждён 12.12.2026. Ручной запрос к ars/quasi-def/PT1M/xyzf за период 2025-01-25T00:00:00Z — 2025-01-25T00:02:00Z вернул HTTP 200, Content-Type application/json, HAPI 3.1, status 1200 и две записи. Размер тела — 1964 байта, время запроса curl — 0,804 с. Повторная проверка через HTTP-адаптер и публичный API подтвердила Completed, HTTP 200 при чтении результата и recordCount=2. Реальный ответ содержит три параметра: Time, Field_Vector (size: [3]) и Field_Magnitude. Вложенный вектор XYZ сохраняется без изменений. Smoke поставщика выполняется отдельно от CI.

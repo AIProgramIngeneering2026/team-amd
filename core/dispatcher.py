@@ -125,8 +125,13 @@ class Dispatcher:
 
         try:
             self._save(job, previous)
+            prepare = getattr(tool, "prepare_execution", None)
+            execute = (
+                Tool.prepare_execution(tool, parameters, job.id)
+                if prepare is None else prepare(parameters, job.id)
+            )
             with self._uow.transaction() if self._uow else nullcontext():
-                result = tool.execute(parameters, job_id=job.id)
+                result = execute()
                 if (not isinstance(result, ToolResult)
                         or not isinstance(result.dataset_id, str)
                         or not result.dataset_id.strip()):
