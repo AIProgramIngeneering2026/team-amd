@@ -1,6 +1,6 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 from core.job import JobKind
 
@@ -18,6 +18,12 @@ class Tool(ABC):
     def validate(self, parameters: Dict[str, Any]) -> None:
         """Check operation parameters before creating a Job."""
         pass
+
+    def prepare_execution(
+        self, parameters: Dict[str, Any], job_id: str
+    ) -> Callable[[], ToolResult]:
+        """Prepare outside the write transaction and return the write-phase callable."""
+        return lambda: self.execute(parameters, job_id=job_id)
 
     @abstractmethod
     def execute(

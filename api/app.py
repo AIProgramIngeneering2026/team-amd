@@ -10,12 +10,13 @@ from core.registry import Registry
 from storage.database import Database
 from storage.repositories import SQLiteJobRepository, SQLiteDatasetRepository
 from storage.unit_of_work import SQLiteUnitOfWork
-from tools.import_tool import ImportTool
+from tools.import_tool import HttpImportTool, ImportTool
 from tools.processing_tool import ProcessingTool
 from tools.query_tool import QueryTool
 from api.errors import RESPONSES, error_body, install_handlers
 from api.schemas import JobRequest, JobResponse, QueryRequest, DatasetDetail, DatasetPage, HealthResponse
 from api.source import DemoSource
+from api.hapi_http import HapiHttpSource
 
 
 def public_dataset(data):
@@ -41,7 +42,11 @@ def create_app(db_path=None, source=None):
     jobs = SQLiteJobRepository(db)
     datasets = SQLiteDatasetRepository(db,jobs)
     registry = Registry()
-    registry.register('import', ImportTool(source if source is not None else DemoSource(), datasets))
+    if source is None:
+        hapi_url = os.environ.get('AMD_HAPI_BASE_URL')
+        source = HapiHttpSource(hapi_url) if hapi_url else DemoSource()
+    import_tool = HttpImportTool if isinstance(source, HapiHttpSource) else ImportTool
+    registry.register('import', import_tool(source, datasets))
     registry.register('process', ProcessingTool(datasets))
     registry.register('query', QueryTool(datasets))
     dispatcher = Dispatcher(registry,jobs,unit_of_work=SQLiteUnitOfWork(db,jobs))

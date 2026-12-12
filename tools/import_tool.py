@@ -167,38 +167,28 @@ class ImportTool(Tool):
             "Unknown HAPI status",
         )
 
-    def _fetch(self, parameters):
+    def _fetch_once(self, parameters):
+        response = self._source.fetch(parameters)
+        if not isinstance(response, HapiResponse) or type(response.status) is not int:
+            raise DomainError(
+                "intermagnet_invalid_response", "Invalid source response"
+            )
+        self._check_status(response.status)
+        return response
 
-        # Не более двух попыток получения данных.
+    def _fetch(self, parameters):
+        # Keep the legacy policy for demo and explicitly injected sources.
         for attempt in range(2):
             try:
-                response = self._source.fetch(parameters)
-
-                if (
-                    not isinstance(response, HapiResponse)
-                    or type(response.status) is not int
-                ):
-                    raise DomainError(
-                        "intermagnet_invalid_response",
-                        "Invalid source response",
-                    )
-
-                self._check_status(response.status)
-
-                return response
-
+                return self._fetch_once(parameters)
             except (TimeoutError, OSError):
                 if attempt == 1:
                     raise DomainError(
                         "intermagnet_unavailable",
                         "INTERMAGNET connection failed",
                     ) from None
-
             except DomainError as error:
-                if (
-                    error.code != "intermagnet_unavailable"
-                    or attempt == 1
-                ):
+                if error.code != "intermagnet_unavailable" or attempt == 1:
                     raise
 
     def _read_records(self, response):
@@ -207,7 +197,9 @@ class ImportTool(Tool):
             if not isinstance(response.body, str):
                 raise ValueError()
 
-            payload = json.loads(response.body)
+            payload = response.payload
+            if payload is None:
+                payload = json.loads(response.body)
 
             if not isinstance(payload, dict):
                 raise ValueError()
@@ -240,7 +232,7 @@ class ImportTool(Tool):
                 "Invalid HAPI response body",
             ) from None
 
-    def execute(self, parameters, job_id=None):
+    def _prepare_import(self, parameters, job_id):
 
         if job_id is None:
             raise DomainError(
@@ -297,9 +289,7 @@ class ImportTool(Tool):
             },
         )
 
-        self._datasets.save(dataset)
-
-        return ToolResult(
+        result = ToolResult(
             dataset_id=dataset_id,
             data={
                 "job_id": job_id,
@@ -310,3 +300,22 @@ class ImportTool(Tool):
                 "source_metadata": provenance,
             },
         )
+        return dataset, result
+
+    def _save_import(self, dataset, result):
+        self._datasets.save(dataset)
+        return result
+
+    def execute(self, parameters, job_id=None):
+        return self._save_import(*self._prepare_import(parameters, job_id))
+
+
+class HttpImportTool(ImportTool):
+    """Prepare network imports before opening the SQLite write transaction."""
+
+    def _fetch(self, parameters):
+        return self._fetch_once(parameters)
+
+    def prepare_execution(self, parameters, job_id):
+        prepared = self._prepare_import(parameters, job_id)
+        return lambda: self._save_import(*prepared)

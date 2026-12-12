@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import Any, Dict, Protocol
+from typing import Any, Dict, Optional, Protocol
 
 @dataclass
 class HapiResponse:
@@ -7,6 +7,7 @@ class HapiResponse:
     status: int
     metadata: Dict[str, Any]
     body: str
+    payload: Optional[Dict[str, Any]] = None
 
 
 class IntermagnetSource(Protocol):
