@@ -98,9 +98,9 @@ class TestHapiPublicAPI(unittest.TestCase):
             self.assertTrue(result.json()["provenance"]["source_metadata"]["synthetic"])
 
     def test_import_when_http_preparation_rejects_response_persists_only_failed_job(self):
-        for status, code, error_status, mime in (
-            (200, "intermagnet_invalid_response", 502, "text/plain"),
-            (503, "intermagnet_unavailable", 503, "text/html"),
+        for status, code, error_status, mime, attempts in (
+            (200, "intermagnet_invalid_response", 502, "text/plain", 1),
+            (503, "intermagnet_unavailable", 503, "text/html", 2),
         ):
             with self.subTest(status=status):
                 calls = []
@@ -119,7 +119,7 @@ class TestHapiPublicAPI(unittest.TestCase):
                     receipt = self.post(client, key)
                     self.assert_failed(client, app, receipt, code, error_status)
                     self.assertEqual(self.post(client, key).json(), receipt.json())
-                self.assertEqual(len(calls), 1)
+                self.assertEqual(len(calls), attempts)
 
     def test_import_during_fetch_allows_other_writer_and_deduplicates_concurrent_post(self):
         started, release = threading.Event(), threading.Event()

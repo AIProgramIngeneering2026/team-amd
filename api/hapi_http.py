@@ -11,12 +11,13 @@ from urllib.parse import urlsplit
 
 import anyio
 import httpx
+from anyio import current_time, sleep
 
+from api.hapi_policy import ATTEMPT_TIMEOUT, MAX_ATTEMPTS, OPERATION_TIMEOUT, retry_delay
 from core.errors import DomainError
 from core.intermagnet import HapiResponse
 
 
-ATTEMPT_TIMEOUT = 4.0
 MAX_BODY_BYTES = 8 * 1024 * 1024
 GATEWAY_STATUSES = {502, 503, 504}
 HAPI_REQUEST_ERRORS = range(1400, 1414)
@@ -25,7 +26,7 @@ PARAMETER_TYPES = ("isotime", "string", "integer", "double")
 
 
 class HapiHttpError(DomainError):
-    """A domain error with a transport policy decision for a future retry."""
+    """A domain error carrying the transport decision for a possible retry."""
 
     def __init__(
         self,
@@ -232,7 +233,7 @@ def _transport_failure(error: httpx.TransportError) -> HapiHttpError:
 
 
 class HapiHttpSource:
-    """One bounded GET for a synchronous FastAPI route or an async caller."""
+    """Bounded HTTP operation for a synchronous FastAPI route or an async caller."""
 
     def __init__(
         self,
@@ -241,13 +242,17 @@ class HapiHttpSource:
         transport: Optional[httpx.AsyncBaseTransport] = None,
         attempt_timeout: float = ATTEMPT_TIMEOUT,
         max_body_bytes: int = MAX_BODY_BYTES,
+        operation_timeout: float = OPERATION_TIMEOUT,
     ):
         self._url = _data_url(base_url)
         if type(attempt_timeout) not in (float, int) or not 0 < attempt_timeout < math.inf:
             raise ValueError("HAPI attempt timeout must be positive and finite")
+        if type(operation_timeout) not in (float, int) or not 0 < operation_timeout < math.inf:
+            raise ValueError("HAPI operation timeout must be positive and finite")
         if type(max_body_bytes) is not int or max_body_bytes <= 0:
             raise ValueError("HAPI response limit must be a positive integer")
         self._attempt_timeout = attempt_timeout
+        self._operation_timeout = operation_timeout
         self._max_body_bytes = max_body_bytes
         self._transport = transport
 
@@ -255,10 +260,41 @@ class HapiHttpSource:
         return anyio.from_thread.run(self.fetch_async, parameters)
 
     async def fetch_async(self, parameters: Dict[str, Any]) -> HapiResponse:
+        deadline = current_time() + self._operation_timeout
+        result = None
         async with httpx.AsyncClient(
             transport=self._transport, follow_redirects=False, trust_env=False
         ) as client:
-            return await self._attempt(client, parameters, self._attempt_timeout)
+            # The client is closed after leaving the operation's cancellation scope.
+            with anyio.CancelScope(deadline=deadline):
+                for attempt in range(1, MAX_ATTEMPTS + 1):
+                    remaining = deadline - current_time()
+                    if remaining <= 0:
+                        break
+                    try:
+                        result = await self._attempt(
+                            client, parameters, min(self._attempt_timeout, remaining)
+                        )
+                    except HapiHttpError as error:
+                        if not error.retryable or attempt == MAX_ATTEMPTS:
+                            raise
+                        delay = retry_delay(
+                            error.retry_after,
+                            now=datetime.now(timezone.utc),
+                            remaining=deadline - current_time(),
+                        )
+                        if delay is None:
+                            raise
+                        await sleep(delay)
+                    else:
+                        break
+
+        # Synchronous decoding cannot be interrupted at an AnyIO checkpoint.
+        if result is None or current_time() >= deadline:
+            raise HapiHttpError(
+                "intermagnet_unavailable", "INTERMAGNET operation deadline exceeded", retryable=True
+            )
+        return result
 
     async def _attempt(
         self, client: httpx.AsyncClient, parameters: Dict[str, Any], timeout: float

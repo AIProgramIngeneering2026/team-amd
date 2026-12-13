@@ -55,6 +55,17 @@ class TrackingStream(httpx.AsyncByteStream):
 
 
 class TestHapiHttpSource(unittest.TestCase):
+    @staticmethod
+    def run_attempt(handler, *, attempt_timeout=4.0, **config):
+        transport = httpx.MockTransport(handler)
+        source = HapiHttpSource(BASE_URL, transport=transport, attempt_timeout=attempt_timeout, **config)
+
+        async def execute():
+            async with httpx.AsyncClient(transport=transport, trust_env=False) as client:
+                return await source._attempt(client, PARAMETERS, attempt_timeout)
+
+        return anyio.run(execute)
+
     def send(self, response, **config):
         requests = []
 
@@ -62,9 +73,8 @@ class TestHapiHttpSource(unittest.TestCase):
             requests.append(request)
             return response
 
-        source = HapiHttpSource(BASE_URL, transport=httpx.MockTransport(handler), **config)
         try:
-            return anyio.run(source.fetch_async, PARAMETERS)
+            return self.run_attempt(handler, **config)
         finally:
             self.assertEqual(len(requests), 1)
 
@@ -147,7 +157,7 @@ class TestHapiHttpSource(unittest.TestCase):
                 self.assertEqual((thrown.exception.code, thrown.exception.retryable),
                                  (code, retryable))
 
-    def test_fetch_when_upstream_fails_classifies_without_repeating_get(self):
+    def test_attempt_when_upstream_fails_classifies_without_repeating_get(self):
         invalid = "intermagnet_invalid_response"
         unavailable = "intermagnet_unavailable"
         rejected = "intermagnet_request_rejected"
@@ -221,7 +231,7 @@ class TestHapiHttpSource(unittest.TestCase):
                 self.assertEqual(thrown.exception.code, "intermagnet_invalid_response")
                 self.assertFalse(thrown.exception.retryable)
 
-    def test_fetch_when_transport_fails_separates_retryable_and_permanent_causes(self):
+    def test_attempt_when_transport_fails_separates_retryable_and_permanent_causes(self):
         reset = httpx.ReadError("read failed")
         reset.__cause__ = ConnectionResetError(errno.ECONNRESET, "reset")
         dns = httpx.ConnectError("name lookup failed")
@@ -244,9 +254,8 @@ class TestHapiHttpSource(unittest.TestCase):
                     requests.append(request)
                     raise error
 
-                source = HapiHttpSource(BASE_URL, transport=httpx.MockTransport(handler))
                 with self.assertRaises(HapiHttpError) as thrown:
-                    anyio.run(source.fetch_async, PARAMETERS)
+                    self.run_attempt(handler)
                 self.assertEqual((thrown.exception.code, thrown.exception.retryable),
                                  (expected_code, retryable))
                 self.assertEqual(len(requests), 1)
@@ -268,7 +277,7 @@ class TestHapiHttpSource(unittest.TestCase):
         self.assertEqual(result.body, body.decode("utf-8"))
         self.assertTrue(stream.closed)
 
-    def test_fetch_when_headers_stall_cancels_transport(self):
+    def test_attempt_when_headers_stall_cancels_transport(self):
         calls = []
 
         async def handler(request):
@@ -278,14 +287,13 @@ class TestHapiHttpSource(unittest.TestCase):
             finally:
                 calls.append("cancelled")
 
-        source = HapiHttpSource(BASE_URL, transport=httpx.MockTransport(handler), attempt_timeout=0.05)
         with self.assertRaises(HapiHttpError) as thrown:
-            anyio.run(source.fetch_async, PARAMETERS)
+            self.run_attempt(handler, attempt_timeout=0.05)
         self.assertEqual((thrown.exception.code, thrown.exception.retryable),
                          ("intermagnet_unavailable", True))
         self.assertEqual(calls, ["started", "cancelled"])
 
-    def test_fetch_when_body_stalls_cancels_read_and_closes_stream(self):
+    def test_attempt_when_body_stalls_cancels_read_and_closes_stream(self):
         stream = TrackingStream([b'{"HAPI":'], stall=True)
         with self.assertRaises(HapiHttpError) as thrown:
             self.send(httpx.Response(200, headers={"Content-Type": "application/json"},
@@ -294,7 +302,26 @@ class TestHapiHttpSource(unittest.TestCase):
                          ("intermagnet_unavailable", True))
         self.assertTrue(stream.closed)
 
-    def test_fetch_when_parsed_response_exceeds_deadline_discards_result(self):
+    def test_fetch_closes_cancelled_stream_before_retry(self):
+        stream = TrackingStream([b'{"HAPI":'], stall=True)
+        requests = []
+
+        async def handler(request):
+            requests.append(request)
+            if len(requests) == 1:
+                return httpx.Response(200, headers={"Content-Type": "application/json"},
+                                      stream=stream)
+            self.assertTrue(stream.closed, "The first stream must close before the retry")
+            return httpx.Response(200, json=payload())
+
+        source = HapiHttpSource(BASE_URL, transport=httpx.MockTransport(handler),
+                                attempt_timeout=0.1, operation_timeout=2)
+        result = anyio.run(source.fetch_async, PARAMETERS)
+        self.assertEqual(result.payload, payload())
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(requests[0].url, requests[1].url)
+
+    def test_attempt_when_parsed_response_exceeds_deadline_discards_result(self):
         with patch("api.hapi_http.anyio.current_time", return_value=float("inf")):
             with self.assertRaises(HapiHttpError) as thrown:
                 self.send(httpx.Response(200, json=payload()))
@@ -311,5 +338,8 @@ class TestHapiHttpSource(unittest.TestCase):
         for value in (True, float("nan"), 0):
             with self.subTest(timeout=value), self.assertRaises(ValueError):
                 HapiHttpSource(BASE_URL, attempt_timeout=value)
+        for value in (True, float("nan"), float("inf"), 0, -1):
+            with self.subTest(operation_timeout=value), self.assertRaisesRegex(ValueError, "operation timeout"):
+                HapiHttpSource(BASE_URL, operation_timeout=value)
         with self.assertRaises(ValueError):
             HapiHttpSource(BASE_URL, max_body_bytes=True)
