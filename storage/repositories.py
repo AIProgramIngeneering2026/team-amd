@@ -10,7 +10,7 @@ def _json(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False)
 
 
-class SQLiteJobRepository:
+class SqlJobRepository:
     def __init__(self, db):
         self.db = db
 
@@ -35,6 +35,7 @@ class SQLiteJobRepository:
     def get_or_create(self, operation, idempotency_key, parameters, kind):
         signature = request_signature(operation, idempotency_key, parameters)
         with self.db.transaction(write=True) as con:
+            self.db.lock_job_key(con, idempotency_key)
             existing = self._existing(con, idempotency_key, signature)
             if existing is not None:
                 return existing, False
@@ -66,7 +67,7 @@ class SQLiteJobRepository:
                 raise DomainError('invalid_job_transition', 'Job state has changed')
 
 
-class SQLiteDatasetRepository:
+class SqlDatasetRepository:
     def __init__(self, db, jobs):
         self.db, self.jobs = db, jobs
 
@@ -88,10 +89,15 @@ class SQLiteDatasetRepository:
                               'WHERE d.dataset_id=? AND j.state=\'Completed\' AND j.dataset_id=d.dataset_id', (dataset_id,)).fetchone()
             if row is None:
                 raise DomainError('dataset_not_found', 'Dataset not found')
-            return Dataset(**json.loads(row[0]))
+            return Dataset(**json.loads(row["payload"]))
 
     def all(self):
         with self.db.transaction() as con:
             rows = con.execute('SELECT d.payload FROM datasets d JOIN jobs j ON j.id=d.job_id '
                                'WHERE j.state=\'Completed\' AND j.dataset_id=d.dataset_id')
-            return sorted((Dataset(**json.loads(r[0])) for r in rows), key=lambda d: (d.created_at, d.dataset_id))
+            return sorted((Dataset(**json.loads(r["payload"])) for r in rows), key=lambda d: (d.created_at, d.dataset_id))
+
+
+# Preserve the public names used by the pre-PostgreSQL tests and callers.
+SQLiteJobRepository = SqlJobRepository
+SQLiteDatasetRepository = SqlDatasetRepository

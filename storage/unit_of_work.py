@@ -1,4 +1,4 @@
-class SQLiteUnitOfWork:
+class SqlUnitOfWork:
     def __init__(self, db, jobs):
         self.db, self.jobs = db, jobs
 
@@ -7,3 +7,6 @@ class SQLiteUnitOfWork:
 
     def save_state(self, job, previous):
         self.jobs.save_state(job, previous)
+
+
+SQLiteUnitOfWork = SqlUnitOfWork

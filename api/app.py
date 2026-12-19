@@ -8,8 +8,9 @@ from core.errors import DomainError
 from core.job import JobState
 from core.registry import Registry
 from storage.database import Database
-from storage.repositories import SQLiteJobRepository, SQLiteDatasetRepository
-from storage.unit_of_work import SQLiteUnitOfWork
+from storage.postgres import PostgresDatabase
+from storage.repositories import SqlJobRepository, SqlDatasetRepository
+from storage.unit_of_work import SqlUnitOfWork
 from tools.import_tool import HttpImportTool, ImportTool
 from tools.processing_tool import ProcessingTool
 from tools.query_tool import QueryTool
@@ -37,10 +38,16 @@ def public_job(job, initial=False):
     return body
 
 
-def create_app(db_path=None, source=None):
-    db = Database(db_path if db_path is not None else os.environ.get('AMD_DB','amd.sqlite3'))
-    jobs = SQLiteJobRepository(db)
-    datasets = SQLiteDatasetRepository(db,jobs)
+def create_app(db_path=None, source=None, *, database_url=None):
+    if db_path is not None and database_url is not None:
+        raise ValueError("Select either a SQLite path or a PostgreSQL URL")
+    if db_path is not None:
+        db = Database(db_path)
+    else:
+        dsn = database_url if database_url is not None else os.environ.get("AMD_DATABASE_URL")
+        db = PostgresDatabase(dsn) if dsn else Database(os.environ.get("AMD_DB", "amd.sqlite3"))
+    jobs = SqlJobRepository(db)
+    datasets = SqlDatasetRepository(db, jobs)
     registry = Registry()
     if source is None:
         hapi_url = os.environ.get('AMD_HAPI_BASE_URL')
@@ -49,7 +56,7 @@ def create_app(db_path=None, source=None):
     registry.register('import', import_tool(source, datasets))
     registry.register('process', ProcessingTool(datasets))
     registry.register('query', QueryTool(datasets))
-    dispatcher = Dispatcher(registry,jobs,unit_of_work=SQLiteUnitOfWork(db,jobs))
+    dispatcher = Dispatcher(registry,jobs,unit_of_work=SqlUnitOfWork(db,jobs))
 
     @asynccontextmanager
     async def lifespan(app):
