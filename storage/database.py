@@ -33,6 +33,10 @@ class Database:
             self._local.connection = None
             con.close()
 
+    def lock_job_key(self, connection, key):
+        # BEGIN IMMEDIATE already serializes SQLite writers.
+        pass
+
     def migrate(self):
         # Bootstrap only the migration ledger; application schema lives in SQL files.
         with self.transaction(write=True) as con:
