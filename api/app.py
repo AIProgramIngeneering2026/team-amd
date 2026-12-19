@@ -1,10 +1,14 @@
 import os
+from concurrent.futures import ThreadPoolExecutor
+
+import anyio
 from contextlib import asynccontextmanager
 from typing import Union
-from fastapi import FastAPI, Header
+from fastapi import FastAPI, Header, Request
 from typing_extensions import Annotated
 from core.dispatcher import Dispatcher
 from core.errors import DomainError
+from core.events import configure_events, emit
 from core.job import JobState
 from core.registry import Registry
 from storage.database import Database
@@ -18,6 +22,7 @@ from api.errors import RESPONSES, error_body, install_handlers
 from api.schemas import JobRequest, JobResponse, QueryRequest, DatasetDetail, DatasetPage, HealthResponse
 from api.source import DemoSource
 from api.hapi_http import HapiHttpSource
+from api.request_context import CorrelationMiddleware
 
 
 def public_dataset(data):
@@ -38,7 +43,7 @@ def public_job(job, initial=False):
     return body
 
 
-def create_app(db_path=None, source=None, *, database_url=None):
+def create_app(db_path=None, source=None, *, database_url=None, background_jobs=None):
     if db_path is not None and database_url is not None:
         raise ValueError("Select either a SQLite path or a PostgreSQL URL")
     if db_path is not None:
@@ -46,6 +51,11 @@ def create_app(db_path=None, source=None, *, database_url=None):
     else:
         dsn = database_url if database_url is not None else os.environ.get("AMD_DATABASE_URL")
         db = PostgresDatabase(dsn) if dsn else Database(os.environ.get("AMD_DB", "amd.sqlite3"))
+    if background_jobs is None:
+        mode = os.environ.get("AMD_BACKGROUND_JOBS", "0")
+        if mode not in ("0", "1"):
+            raise ValueError("AMD_BACKGROUND_JOBS must be 0 or 1")
+        background_jobs = mode == "1"
     jobs = SqlJobRepository(db)
     datasets = SqlDatasetRepository(db, jobs)
     registry = Registry()
@@ -60,14 +70,28 @@ def create_app(db_path=None, source=None, *, database_url=None):
 
     @asynccontextmanager
     async def lifespan(app):
-        db.migrate()
-        dispatcher.recover_interrupted_jobs()
-        yield
+        configure_events()
+        try:
+            db.migrate()
+            dispatcher.recover_interrupted_jobs()
+        except Exception:
+            emit("service.startup.failed", outcome="failed", error_code="storage_error")
+            raise RuntimeError("Service storage initialization failed") from None
+        executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="amd-job") if background_jobs else None
+        dispatcher.set_executor(executor)
+        try:
+            yield
+        finally:
+            if executor is not None:
+                # The event loop must stay alive while background HAPI calls finish.
+                await anyio.to_thread.run_sync(executor.shutdown)
+            dispatcher.set_executor(None)
 
     app = FastAPI(title='AMD Geomagnetic API',version='1.0.0',lifespan=lifespan,debug=False)
     app.state.db, app.state.jobs, app.state.datasets = db,jobs,datasets
     app.state.dispatcher = dispatcher
     install_handlers(app)
+    app.add_middleware(CorrelationMiddleware)
 
     @app.get('/health', response_model=HealthResponse, responses=RESPONSES)
     def health():
@@ -75,18 +99,26 @@ def create_app(db_path=None, source=None, *, database_url=None):
 
     @app.post('/v1/jobs', status_code=201, response_model=JobResponse,
               response_model_exclude_none=True, responses=RESPONSES)
-    def create_job(body: JobRequest, idempotency_key: Annotated[str, Header(alias='Idempotency-Key', min_length=1,max_length=256)]):
+    def create_job(body: JobRequest, request: Request,
+                   idempotency_key: Annotated[str, Header(alias='Idempotency-Key', min_length=1,max_length=256)]):
+        request.state.operation = body.operation
         job = dispatcher.dispatch(body.operation, body.parameters.domain(), idempotency_key)
+        request.state.job_id = job.id
         return public_job(job, initial=True)
 
     @app.get('/v1/jobs/{jobId}', response_model=JobResponse,
              response_model_exclude_none=True, responses=RESPONSES)
-    def job_status(jobId: str):
-        return public_job(dispatcher.get_job(jobId))
+    def job_status(jobId: str, request: Request):
+        job = dispatcher.get_job(jobId)
+        request.state.job_id = job.id
+        request.state.operation = job.kind.value
+        return public_job(job)
 
     @app.get('/v1/jobs/{jobId}/result', response_model=DatasetDetail, responses=RESPONSES)
-    def job_result(jobId: str):
+    def job_result(jobId: str, request: Request):
         job = dispatcher.get_job(jobId)
+        request.state.job_id = job.id
+        request.state.operation = job.kind.value
         if job.state == JobState.FAILED:
             raise job.error
         if job.state != JobState.COMPLETED:
@@ -96,7 +128,8 @@ def create_app(db_path=None, source=None, *, database_url=None):
         return {'ok':True, **public_dataset(result.data)}
 
     @app.post('/v1/datasets/query', response_model=Union[DatasetDetail,DatasetPage], responses=RESPONSES)
-    def query(body: QueryRequest):
+    def query(body: QueryRequest, request: Request):
+        request.state.operation = "query"
         result = dispatcher.dispatch('query',body.domain()).data
         if 'items' in result:
             return {'ok':True,'items':[public_dataset(d) for d in result['items']], 'nextCursor':result['next_cursor']}

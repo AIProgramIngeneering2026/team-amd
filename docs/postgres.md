@@ -40,7 +40,7 @@ docker stop amd-p7-pg-test
 ```bash
 export AMD_DATABASE_URL='postgresql://amd:amd-local-dev@127.0.0.1:55432/amd'
 python -m scripts.migrate_sqlite_to_postgres --sqlite ./demo.sqlite3
-python -m uvicorn api.app:app --host 127.0.0.1 --port 8000 --workers 1
+python -m uvicorn api.app:app --host 127.0.0.1 --port 8000 --workers 1 --no-access-log
 ```
 
 Для демонстрации исходный SQLite Job создаётся публичным POST с уникальным
