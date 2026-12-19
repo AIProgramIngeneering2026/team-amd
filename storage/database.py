@@ -1,6 +1,8 @@
 """SQLite connection scope; nested operations share the outer transaction."""
 import sqlite3
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+
+import anyio
 from pathlib import Path
 from threading import local
 
@@ -32,6 +34,15 @@ class Database:
         finally:
             self._local.connection = None
             con.close()
+
+    async def check_ready(self):
+        await anyio.to_thread.run_sync(self._check_ready, abandon_on_cancel=True)
+
+    def _check_ready(self):
+        # Opening in read-only mode prevents the probe from creating a missing database.
+        uri = Path(self.path).resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=0.5)) as connection:
+            connection.execute("SELECT 1 FROM jobs, datasets, idempotency_keys, schema_migrations LIMIT 0")
 
     def lock_job_key(self, connection, key):
         # BEGIN IMMEDIATE already serializes SQLite writers.

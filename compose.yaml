@@ -1,0 +1,36 @@
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: amd
+      POSTGRES_USER: amd
+      POSTGRES_PASSWORD: ${AMD_LOCAL_DB_PASSWORD:-amd-local-dev}
+    volumes:
+      - amd-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "amd", "-d", "amd"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+  app:
+    build: .
+    environment:
+      AMD_DATABASE_URL: postgresql://amd@db:5432/amd
+      PGPASSWORD: ${AMD_LOCAL_DB_PASSWORD:-amd-local-dev}
+      AMD_BACKGROUND_JOBS: "1"
+      AMD_HAPI_BASE_URL: ${AMD_HAPI_BASE_URL:-}
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${AMD_HTTP_PORT:-8000}:8000"
+    stop_grace_period: 40s
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=4).close()"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+volumes:
+  amd-db:

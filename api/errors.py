@@ -24,6 +24,7 @@ ERRORS = {
     'intermagnet_request_rejected': (422, 'Source rejected the request'),
     'intermagnet_invalid_response': (502, 'Invalid response from source'),
     'intermagnet_unavailable': (503, 'Source unavailable'),
+    'database_unavailable': (503, 'Database unavailable'),
     'processing_failed': (500, 'Processing failed'),
     'storage_error': (500, 'Storage failure'),
     'internal_error': (500, 'Internal service error'),

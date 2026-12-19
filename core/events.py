@@ -21,6 +21,7 @@ _ERROR_CODES = {
     "job_not_found", "dataset_not_found", "raw_dataset_not_found", "dataset_unavailable",
     "result_not_ready", "method_not_supported", "processing_input_invalid", "processing_failed",
     "intermagnet_request_rejected", "intermagnet_invalid_response", "intermagnet_unavailable",
+    "database_unavailable",
 }
 _OUTCOMES = {"started", "completed", "failed", "replayed", "accepted", "recovered"}
 

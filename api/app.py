@@ -25,6 +25,9 @@ from api.hapi_http import HapiHttpSource
 from api.request_context import CorrelationMiddleware
 
 
+READINESS_TIMEOUT = 3.0
+
+
 def public_dataset(data):
     mapping = {'dataset_id':'datasetId','dataset_kind':'datasetKind','observatory_id':'observatoryId',
                'source_raw_dataset_id':'sourceRawDatasetId','time_range':'timeRange','record_count':'recordCount',
@@ -96,6 +99,20 @@ def create_app(db_path=None, source=None, *, database_url=None, background_jobs=
     @app.get('/health', response_model=HealthResponse, responses=RESPONSES)
     def health():
         return {'ok':True}
+
+    @app.get('/health/live', response_model=HealthResponse, responses=RESPONSES)
+    def liveness():
+        return {'ok': True}
+
+    @app.get('/health/ready', response_model=HealthResponse, responses=RESPONSES)
+    async def readiness():
+        try:
+            with anyio.fail_after(READINESS_TIMEOUT):
+                await db.check_ready()
+        except Exception:
+            emit("service.readiness.failed", outcome="failed", error_code="database_unavailable")
+            raise DomainError("database_unavailable", "") from None
+        return {'ok': True}
 
     @app.post('/v1/jobs', status_code=201, response_model=JobResponse,
               response_model_exclude_none=True, responses=RESPONSES)

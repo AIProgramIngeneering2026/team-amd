@@ -38,10 +38,12 @@ INTERMAGNET, их локального хранения, обработки и �
 - Распределённая очередь заданий и удалённые worker.
 - Отмена выполняющихся Job.
 
-## Текущее состояние — практика 6
+## Текущее состояние — практика 7
 
 Локальный FastAPI-сервис хранит задания, ключи идемпотентности и наборы
-в SQLite. Импорт обращается к INTERMAGNET через заменяемый HTTP-адаптер.
+в PostgreSQL или SQLite. Структурированные события связывают входящие запросы
+с Job и фоновым исполнением. Liveness и readiness доступны отдельно.
+Импорт обращается к INTERMAGNET через заменяемый HTTP-адаптер.
 Адаптер проверяет HTTP-ответ и JSON, ограничивает время ожидания и допускает
 один повтор при временной ошибке. Import Tool проверяет форму записей по
 метаданным. Получение данных происходит до транзакции записи результата.
@@ -57,22 +59,57 @@ Processing Tool поддерживает демонстрационный мет
 
 | Путь | Содержание |
 |---|---|
-| `api/` | FastAPI, HTTP-схемы, DemoSource, адаптер HAPI и политика повторов |
-| `core/` | Job, Registry, Dispatcher и интерфейсы Tool, источника и хранения |
-| `storage/` | SQLite, миграции, репозитории и транзакции |
+| `api/` | FastAPI, HTTP-схемы, контекст запросов, DemoSource и адаптер HAPI |
+| `core/` | Job, Registry, Dispatcher, события и интерфейсы Tool, источника и хранения |
+| `storage/` | SQLite и PostgreSQL, миграции, общие репозитории и транзакции |
 | `tools/` | Импорт, обработка и чтение наборов |
 | `tests/` | Модульные, интеграционные и сквозные тесты, HTTP fake и образец BGS |
 | `docs/` | Контракты, примеры, тестирование и ADR |
-| `scripts/` | Проверка порога покрытия |
+| `scripts/` | Проверка покрытия, перенос данных и Compose-приёмка |
+| `Dockerfile`, `compose.yaml` | Воспроизводимый запуск приложения и PostgreSQL |
 | `.github/workflows/tests.yml` | CI на Python 3.9 и 3.13 |
 
 ## Требования к окружению
 
 - Python 3.9 и 3.13 входят в матрицу CI.
 - Для сервиса установите `requirements.txt`. Для тестов и покрытия используйте `requirements-dev.txt`.
-- Для сетевых тестов требуется loopback. SQLite работает с временными локальными файлами.
+- Для сетевых тестов требуется loopback. SQLite работает с временными локальными файлами. Серверные тесты дополнительно используют `AMD_TEST_POSTGRES_DSN`.
 
-## Запуск сервиса
+## Запуск через Docker Compose
+
+Из чистого клона с работающим Docker Desktop или Docker Engine и Compose:
+
+```bash
+docker compose up --build --wait
+```
+
+Приложение запускается на `http://127.0.0.1:8000` с PostgreSQL и
+фоновыми Job. По умолчанию используется DemoSource. Пример настроек
+содержится в `.env.example`. Для пользовательских значений можно создать
+локальный `.env`. PostgreSQL использует отдельный постоянный volume и
+доступен внутри сети Compose. Контейнер приложения слушает один worker,
+а порт API опубликован только на loopback.
+
+```bash
+curl -i http://127.0.0.1:8000/health/live
+curl -i http://127.0.0.1:8000/health/ready
+docker compose logs app
+docker compose down
+```
+
+Скрипт приёмки создаёт отдельный Compose-проект с тестовой БД, выполняет
+демонстрационный импорт и проверяет остановку и восстановление PostgreSQL
+без перезапуска приложения. Запуск из чистой копии:
+
+```bash
+python3 scripts/check_compose.py
+```
+
+Для локальной серверной приёмки миграции и тестов см.
+[PostgreSQL и перенос данных](docs/postgres.md). Полный CI включает
+PostgreSQL в обеих версиях Python и отдельную проверку Compose.
+
+## Запуск сервиса без Docker
 
 ```bash
 python -m pip install -r requirements.txt
@@ -138,6 +175,7 @@ Workflow запускается на PR и при push в `main`. При сли�
 - [HTTP API и SQLite](docs/api/http.md)
 - [PostgreSQL и перенос данных](docs/postgres.md)
 - [Диагностика Job](docs/job-observability.md)
+- [Проверки готовности и Compose](docs/readiness.md)
 - [OpenAPI](docs/api/openapi.json)
 - [Контракт HTTP-импорта HAPI](docs/hapi-http-contract.md)
 - [Проверка контрактов](docs/contract-check.md)

@@ -83,6 +83,11 @@ class TestPostgres(unittest.TestCase):
             return tuple(con.execute(f"SELECT count(*) AS n FROM {table}").fetchone()["n"]
                          for table in ("jobs", "datasets", "idempotency_keys"))
 
+    def test_readiness_with_real_postgres(self):
+        with TestClient(self.app()) as client:
+            self.assertEqual(client.get("/health/live").status_code, 200)
+            self.assertEqual(client.get("/health/ready").status_code, 200)
+
     def test_migrations_and_failed_initial_transition(self):
         self.db.migrate()
         with self.db.transaction(write=True) as con:
