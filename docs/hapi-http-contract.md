@@ -12,7 +12,14 @@
 | Ошибка адаптера | `HapiHttpError(code: str, message: str, *, retryable: bool = False, retry_after: Optional[str] = None)` наследует DomainError. `fetch_async` читает `retryable` и исходный `Retry-After`. SQLite и публичный API используют прежние поля DomainError и не сериализуют транспортные сведения |
 | Подготовка | `Tool.prepare_execution(parameters: Dict[str, Any], job_id: str) -> Callable[[], ToolResult]`. Default откладывает прежний execute до транзакции. У HTTP-импорта подготовка выполняет I/O, строит результат в памяти и возвращает короткий вызов записи |
 
-`fetch` адаптера вызывается из синхронного FastAPI-обработчика, который выполняет AnyIO worker. Он использует `anyio.from_thread.run`, поддерживаемый из потока, созданного `anyio.to_thread.run_sync`. Для прямого вызова в асинхронном тесте доступен `await source.fetch_async(...)`; для обычного синхронного теста — `anyio.run(source.fetch_async, parameters)`. Произвольный поток и вызов из собственного event loop у синхронного метода выходят за этот контракт. Встроенный Dispatcher API работает синхронно без внешнего executor. Явно переданный HapiHttpSource выбирает тот же HTTP-вариант Tool, что и конфигурация URL. [AnyIO и worker threads](https://anyio.readthedocs.io/en/stable/threads.html)
+Синхронный `fetch` использует `anyio.from_thread.run` для передачи
+HTTP-операции в event loop приложения. Middleware сохраняет токен AnyIO
+в контексте входящего запроса. Dispatcher передаёт копию контекста
+фоновому worker, поэтому запросы HAPI используют тот же loop и correlation ID.
+При завершении сервиса loop остаётся доступен до окончания worker.
+Для прямого асинхронного вызова доступен `fetch_async`, для синхронного
+теста — `anyio.run(source.fetch_async, parameters)`.
+[Диагностика Job](job-observability.md)
 
 Зависимости HTTPX 0.28.1 (Python ≥3.8) и AnyIO 4.12.1 (Python ≥3.9) совместимы по метаданным пакетов с Python 3.9 и 3.13. Полный набор для обеих версий запускает CI репозитория. [HTTPX 0.28.1](https://pypi.org/project/httpx/0.28.1/) · [AnyIO 4.12.1](https://pypi.org/project/anyio/4.12.1/)
 

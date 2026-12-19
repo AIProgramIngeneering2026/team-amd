@@ -76,10 +76,14 @@ Processing Tool поддерживает демонстрационный мет
 
 ```bash
 python -m pip install -r requirements.txt
-python -m uvicorn api.app:app --host 127.0.0.1 --port 8000 --workers 1
+python -m uvicorn api.app:app --host 127.0.0.1 --port 8000 --workers 1 --no-access-log
 ```
 
 Swagger: http://127.0.0.1:8000/docs. По умолчанию используется локальная `amd.sqlite3` и явно синтетический пустой источник, а не реальный INTERMAGNET. Не публикуйте сервис в сеть: аутентификации нет.
+
+Переменная `AMD_BACKGROUND_JOBS=1` включает фоновые Job. Каждый запрос
+получает собственный `X-Correlation-ID`. Структурированные JSON-события
+Job выводятся в stdout. [Диагностика Job](docs/job-observability.md)
 
 ## Запуск тестов
 
@@ -132,6 +136,8 @@ Workflow запускается на PR и при push в `main`. При сли�
 - [Контракт Tool](docs/tool-contract.md)
 - [Спецификация CLI из П2–П3](docs/api/cli.schema.json)
 - [HTTP API и SQLite](docs/api/http.md)
+- [PostgreSQL и перенос данных](docs/postgres.md)
+- [Диагностика Job](docs/job-observability.md)
 - [OpenAPI](docs/api/openapi.json)
 - [Контракт HTTP-импорта HAPI](docs/hapi-http-contract.md)
 - [Проверка контрактов](docs/contract-check.md)

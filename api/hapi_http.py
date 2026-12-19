@@ -13,6 +13,8 @@ import anyio
 import httpx
 from anyio import current_time, sleep
 
+from api.request_context import request_loop_token
+from core.events import emit
 from api.hapi_policy import ATTEMPT_TIMEOUT, MAX_ATTEMPTS, OPERATION_TIMEOUT, retry_delay
 from core.errors import DomainError
 from core.intermagnet import HapiResponse
@@ -257,7 +259,7 @@ class HapiHttpSource:
         self._transport = transport
 
     def fetch(self, parameters: Dict[str, Any]) -> HapiResponse:
-        return anyio.from_thread.run(self.fetch_async, parameters)
+        return anyio.from_thread.run(self.fetch_async, parameters, token=request_loop_token.get())
 
     async def fetch_async(self, parameters: Dict[str, Any]) -> HapiResponse:
         deadline = current_time() + self._operation_timeout
@@ -271,11 +273,13 @@ class HapiHttpSource:
                     remaining = deadline - current_time()
                     if remaining <= 0:
                         break
+                    emit("hapi.attempt.started", outcome="started", attempt=attempt)
                     try:
                         result = await self._attempt(
                             client, parameters, min(self._attempt_timeout, remaining)
                         )
                     except HapiHttpError as error:
+                        emit("hapi.attempt.finished", outcome="failed", error_code=error.code, attempt=attempt)
                         if not error.retryable or attempt == MAX_ATTEMPTS:
                             raise
                         delay = retry_delay(
@@ -287,6 +291,7 @@ class HapiHttpSource:
                             raise
                         await sleep(delay)
                     else:
+                        emit("hapi.attempt.finished", outcome="completed", attempt=attempt)
                         break
 
         # Synchronous decoding cannot be interrupted at an AnyIO checkpoint.

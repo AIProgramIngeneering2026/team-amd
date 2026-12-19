@@ -1,8 +1,10 @@
 from copy import deepcopy
 from contextlib import nullcontext
+from contextvars import copy_context
 from typing import Any, Dict, Optional, Union
 from core.contracts import Tool, ToolResult
 from core.errors import DomainError
+from core.events import emit, job_context
 from core.job import Job, JobState
 from core.registry import Registry
 from core.repository import JobRepository
@@ -20,6 +22,9 @@ class Dispatcher:
         self._repository = repository
         self._executor = executor
         self._uow = unit_of_work
+
+    def set_executor(self, executor):
+        self._executor = executor
 
     def dispatch(
         self,
@@ -48,6 +53,7 @@ class Dispatcher:
             )
 
             if existing is not None:
+                emit("job.replayed", job_id=existing.id, operation=existing.kind.value, outcome="replayed")
                 return existing
 
         tool.validate(parameters)
@@ -85,13 +91,16 @@ class Dispatcher:
         )
 
         if not created:
+            emit("job.replayed", job_id=job.id, operation=job.kind.value, outcome="replayed")
             return job
 
+        emit("job.accepted", job_id=job.id, operation=job.kind.value, outcome="accepted")
         if self._executor is None:
             self._execute_job(job, tool, parameters)
         else:
             try:
                 self._executor.submit(
+                    copy_context().run,
                     self._execute_job,
                     job,
                     tool,
@@ -107,11 +116,18 @@ class Dispatcher:
             self._uow.save_state(job, previous)
 
     def _fail(self, job, error):
-        if self._uow:
-            job = self._repository.get(job.id)
-        previous = job.state
-        job.fail(error)
-        self._save(job, previous)
+        try:
+            if self._uow:
+                job = self._repository.get(job.id)
+            previous = job.state
+            job.fail(error)
+            self._save(job, previous)
+        except Exception:
+            emit("job.persistence_failed", job_id=job.id, operation=job.kind.value,
+                 outcome="failed", error_code="storage_error")
+            raise
+        emit("job.finished", job_id=job.id, operation=job.kind.value,
+             outcome="failed", error_code=error.code)
 
     def _execute_job(
         self,
@@ -120,29 +136,33 @@ class Dispatcher:
         parameters: Dict[str, Any],
     ) -> None:
 
-        previous = job.state
-        job.start()
-
-        try:
-            self._save(job, previous)
-            prepare = getattr(tool, "prepare_execution", None)
-            execute = (
-                Tool.prepare_execution(tool, parameters, job.id)
-                if prepare is None else prepare(parameters, job.id)
-            )
-            with self._uow.transaction() if self._uow else nullcontext():
-                result = execute()
-                if (not isinstance(result, ToolResult)
-                        or not isinstance(result.dataset_id, str)
-                        or not result.dataset_id.strip()):
-                    raise DomainError("internal_error", "Tool returned no valid dataset ID")
-                previous = job.state
-                job.complete(result.dataset_id)
+        with job_context(job.id, job.kind.value):
+            previous = job.state
+            job.start()
+            try:
                 self._save(job, previous)
-        except DomainError as error:
-            self._fail(job, error)
-        except Exception:
-            self._fail(job, DomainError("internal_error", "Tool execution failed"))
+                emit("job.started", outcome="started")
+                prepare = getattr(tool, "prepare_execution", None)
+                execute = (
+                    Tool.prepare_execution(tool, parameters, job.id)
+                    if prepare is None else prepare(parameters, job.id)
+                )
+                with self._uow.transaction() if self._uow else nullcontext():
+                    result = execute()
+                    if (not isinstance(result, ToolResult)
+                            or not isinstance(result.dataset_id, str)
+                            or not result.dataset_id.strip()):
+                        raise DomainError("internal_error", "Tool returned no valid dataset ID")
+                    previous = job.state
+                    job.complete(result.dataset_id)
+                    self._save(job, previous)
+            except DomainError as error:
+                self._fail(job, error)
+            except Exception:
+                self._fail(job, DomainError("internal_error", "Tool execution failed"))
+            else:
+                # Successful outcome is recorded after the outer transaction commits.
+                emit("job.finished", outcome="completed")
 
     def get_job(self, job_id: str) -> Job:
         return self._repository.get(job_id)
@@ -169,6 +189,8 @@ class Dispatcher:
                 )
                 self._save(job, previous)
                 recovered += 1
+                emit("job.recovered", job_id=job.id, operation=job.kind.value,
+                     outcome="recovered", error_code="job_interrupted")
 
             elif job.state in {
                 JobState.DOWNLOADING,
@@ -177,5 +199,7 @@ class Dispatcher:
                 job.interrupt()
                 self._save(job, previous)
                 recovered += 1
+                emit("job.recovered", job_id=job.id, operation=job.kind.value,
+                     outcome="recovered", error_code="job_interrupted")
 
         return recovered
