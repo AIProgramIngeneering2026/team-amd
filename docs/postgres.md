@@ -23,7 +23,6 @@ docker exec amd-p7-pg-test pg_isready -U amd -d amd
 python -m pip install -r requirements-dev.txt
 AMD_TEST_POSTGRES_DSN=postgresql://amd:amd-local-dev@127.0.0.1:55432/amd \
   python -m unittest tests.test_postgres -v
-docker stop amd-p7-pg-test
 ```
 
 Повторите проверку готовности `pg_isready`, если контейнер ещё инициализирует БД.
@@ -35,7 +34,27 @@ docker stop amd-p7-pg-test
 Остановите сервисы, работающие с исходным и целевым хранилищами.
 Источник должен содержать только конечные Job. При необходимости сначала
 запустите и остановите прежний SQLite-сервис для восстановления прерванных
-заданий. Цель должна иметь пустые таблицы приложения.
+заданий. Цель должна иметь пустые таблицы приложения. Для ручной демонстрации
+оставьте тестовый PostgreSQL-контейнер из предыдущего раздела запущенным.
+В отдельном терминале запустите SQLite-сервис с автономным источником:
+
+```bash
+AMD_DATABASE_URL= AMD_DB=./demo.sqlite3 AMD_HAPI_BASE_URL= AMD_BACKGROUND_JOBS=0 \
+  python -m uvicorn api.app:app --host 127.0.0.1 --port 8000 --workers 1 --no-access-log
+```
+
+Создайте тестовую Job из второго терминала, сохраните запрос и её ID:
+
+```bash
+printf '%s\n' '{"operation":"import","parameters":{"observatoryId":"ARS","publicationState":"quasi-def","cadence":"PT1M","components":"xyzf","timeRange":{"start":"2025-01-25T00:00:00Z","stop":"2025-01-25T00:02:00Z"}}}' > demo-p7-request.json
+curl -fsS http://127.0.0.1:8000/v1/jobs -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: p7-migration-demo' --data-binary @demo-p7-request.json > demo-p7-receipt.json
+job_id=$(python -c 'import json; print(json.load(open("demo-p7-receipt.json"))["jobId"])')
+curl -fsS "http://127.0.0.1:8000/v1/jobs/$job_id/result" > demo-p7-result.json
+```
+
+Остановите SQLite-сервис через Ctrl+C. Из терминала с PostgreSQL DSN
+выполните перенос, затем запустите API с новой БД:
 
 ```bash
 export AMD_DATABASE_URL='postgresql://amd:amd-local-dev@127.0.0.1:55432/amd'
@@ -43,9 +62,16 @@ python -m scripts.migrate_sqlite_to_postgres --sqlite ./demo.sqlite3
 python -m uvicorn api.app:app --host 127.0.0.1 --port 8000 --workers 1 --no-access-log
 ```
 
-Для демонстрации исходный SQLite Job создаётся публичным POST с уникальным
-ключом. Сохраните его jobId и ответ GET результата. После переноса проверьте
-те же GET по jobId и повтор POST с прежним ключом. Автоматизированный
+Проверьте по сохранённому ID и ключу:
+
+```bash
+curl -fsS "http://127.0.0.1:8000/v1/jobs/$job_id/result" | cmp - demo-p7-result.json
+curl -fsS http://127.0.0.1:8000/v1/jobs -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: p7-migration-demo' --data-binary @demo-p7-request.json | cmp - demo-p7-receipt.json
+```
+
+После остановки демонстрационного API выполните `docker stop amd-p7-pg-test`.
+Автоматизированный
 `test_migrate_completed_and_failed_jobs_preserves_api_and_replay` создаёт
 тестовые raw, processed и Failed Job, проверяет байты всех трёх таблиц,
 равенство публичных результатов и отсутствие дополнительного импорта.

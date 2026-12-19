@@ -7,13 +7,19 @@
 | `api/` | HTTP-схемы, отображение ошибок, сборка сервиса и реализация источника HAPI |
 | `core/` | Состояния Job, Registry, Dispatcher и интерфейсы зависимостей |
 | `tools/` | Импорт, обработка и чтение по интерфейсам ядра |
-| `storage/` | Реализации хранилищ и транзакций на SQLite |
+| `storage/` | Общие SQL-репозитории, транзакции и миграции SQLite и PostgreSQL |
 
 FastAPI обслуживает локальный HTTP API. Job и ключ идемпотентности
 резервируются вместе. После сохранения рабочего состояния HTTP-импорт
 получает и проверяет ответ за пределами write-транзакции. Затем Dataset
-и Completed записываются вместе. При запуске сервис переводит оставшиеся
-Created, Downloading и Processing в Failed с ошибкой `job_interrupted`.
+и Completed записываются вместе. PostgreSQL сериализует резервирование
+ключа транзакционной advisory-блокировкой. При запуске одного экземпляра
+сервис переводит оставшиеся Created, Downloading и Processing в Failed
+с ошибкой `job_interrupted`.
+
+Фоновый режим использует локальный executor с контекстом исходного запроса.
+События Job и HAPI связываются по correlation ID и job_id. Пробы состояния
+проверяют процесс и доступность обязательной БД отдельно.
 
 HTTP-адаптер обращается к INTERMAGNET при заданном `AMD_HAPI_BASE_URL`.
 DemoSource позволяет запустить API без внешней зависимости. Обработка
@@ -21,7 +27,7 @@ DemoSource позволяет запустить API без внешней за�
 репозитории в памяти для модульных тестов.
 
 [HTTP API и хранение](api/http.md) · [OpenAPI](api/openapi.json) ·
-[HTTP-контракт HAPI](hapi-http-contract.md)
+[HTTP-контракт HAPI](hapi-http-contract.md) · [PostgreSQL](postgres.md) · [Диагностика Job](job-observability.md)
 
 ## Основа архитектуры П2–П3
 

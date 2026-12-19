@@ -3,6 +3,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from threading import local
 
+import anyio
+
 
 class _Connection:
     """Adapt the shared repository's static SQL placeholders to psycopg."""
@@ -42,6 +44,21 @@ class PostgresDatabase:
                     yield adapter
                 finally:
                     self._local.connection = None
+
+    async def check_ready(self):
+        import psycopg
+
+        connection = await psycopg.AsyncConnection.connect(
+            self._dsn, autocommit=True, connect_timeout=2
+        )
+        try:
+            await connection.execute("SELECT 1 FROM jobs, datasets, idempotency_keys, schema_migrations LIMIT 0")
+            cursor = await connection.execute("SELECT current_setting('transaction_read_only') = 'off'")
+            if not (await cursor.fetchone())[0]:
+                raise RuntimeError("The database session is read-only")
+        finally:
+            with anyio.CancelScope(shield=True):
+                await connection.close()
 
     def lock_job_key(self, connection, key):
         # A second transaction rechecks the key after the first commits.

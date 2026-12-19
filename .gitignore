@@ -9,3 +9,7 @@ coverage.json
 *.sqlite3-journal
 *.sqlite3-wal
 *.sqlite3-shm
+
+.env
+.env.*
+!.env.example
