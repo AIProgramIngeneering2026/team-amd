@@ -36,18 +36,18 @@ class SqlAgentProposalRepository:
 
     def save(self, job_id, advice):
         with self.db.transaction(write=True) as con:
-            con.execute(
+            changed = con.execute(
                 'INSERT INTO agent_proposals (proposal_id,job_id,advice_json,created_at) '
                 'VALUES (?,?,?,?) ON CONFLICT(job_id) DO NOTHING',
                 (str(uuid4()), job_id, json.dumps(advice, ensure_ascii=True, allow_nan=False), _now()),
             )
             # PostgreSQL READ COMMITTED sees the committed winner of the unique-key race.
             # SQLite BEGIN IMMEDIATE serializes writers.
-            return self._read(con, job_id)
+            return self._read(con, job_id), changed.rowcount == 1
 
     def decide(self, job_id, proposal_id, choice, comment):
         with self.db.transaction(write=True) as con:
-            con.execute(
+            changed = con.execute(
                 'UPDATE agent_proposals SET decision_choice=?,decision_comment=?,decided_at=? '
                 'WHERE job_id=? AND proposal_id=? AND decision_choice IS NULL',
                 (choice, comment, _now(), job_id, proposal_id),
@@ -58,4 +58,4 @@ class SqlAgentProposalRepository:
             decision = proposal['decision']
             if decision['choice'] != choice or decision['comment'] != comment:
                 raise DomainError('decision_conflict', '')
-            return proposal
+            return proposal, changed.rowcount == 1

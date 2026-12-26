@@ -21,7 +21,8 @@ _ERROR_CODES = {
     "job_not_found", "dataset_not_found", "raw_dataset_not_found", "dataset_unavailable",
     "result_not_ready", "method_not_supported", "processing_input_invalid", "processing_failed",
     "intermagnet_request_rejected", "intermagnet_invalid_response", "intermagnet_unavailable",
-    "database_unavailable",
+    "database_unavailable", "analysis_unsupported_operation", "proposal_not_found",
+    "decision_conflict", "agent_invalid_response", "agent_timeout",
 }
 _OUTCOMES = {"started", "completed", "failed", "replayed", "accepted", "recovered"}
 
@@ -45,7 +46,7 @@ def job_context(job_id, operation):
 
 
 def emit(event, *, job_id=None, operation=None, outcome=None, error_code=None,
-         status_code=None, attempt=None):
+         status_code=None, attempt=None, proposal_id=None, decision=None):
     current_job, current_operation = _job.get()
     job_id = job_id if job_id is not None else current_job
     operation = operation if operation is not None else current_operation
@@ -63,6 +64,13 @@ def emit(event, *, job_id=None, operation=None, outcome=None, error_code=None,
             fields["job_id"] = str(UUID(job_id))
         except ValueError:
             pass
+    if isinstance(proposal_id, str):
+        try:
+            fields["proposal_id"] = str(UUID(proposal_id))
+        except ValueError:
+            pass
+    if decision in ("accept", "reject"):
+        fields["decision"] = decision
     if operation in _OPERATIONS:
         fields["operation"] = operation
     if outcome in _OUTCOMES:

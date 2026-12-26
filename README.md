@@ -27,6 +27,7 @@ INTERMAGNET, их локального хранения, обработки и �
 - Получение локальных наборов по идентификатору и фильтрам.
 - Стабильная пагинация результатов.
 - Обработка ошибок запроса, источника и выполнения задания.
+- Рекомендации автономного агента по завершённым импортам и ручная фиксация решения оператора.
 
 ## Что не входит
 
@@ -38,7 +39,7 @@ INTERMAGNET, их локального хранения, обработки и �
 - Распределённая очередь заданий и удалённые worker.
 - Отмена выполняющихся Job.
 
-## Текущее состояние — практика 7
+## Текущее состояние — практика 8
 
 Локальный FastAPI-сервис хранит задания, ключи идемпотентности и наборы
 в PostgreSQL или SQLite. Структурированные события связывают входящие запросы
@@ -55,6 +56,64 @@ Processing Tool поддерживает демонстрационный мет
 Доменные операции и переходы Job описаны в [архитектуре](docs/architecture.md).
 Границы адаптера и правила ошибок приведены в [контракте HAPI](docs/hapi-http-contract.md).
 
+П8 добавляет локальный mock-агент: только рекомендация по завершённому
+импорту и отдельное решение оператора. Подтверждение не запускает обработку,
+не изменяет Job и не обращается к внешнему источнику. Контракт и политика
+сохранения описаны в [контракте агента](docs/p8-agent-contract.md).
+
+## Демонстрация mock-агента (П8)
+
+Запустите в активированном Python-окружении на отдельной SQLite БД
+(не требуется API-ключ, сеть или PostgreSQL). Существующая БД не используется.
+
+```bash
+P8_TMP="$(mktemp -d)"
+AMD_DATABASE_URL= AMD_DB="$P8_TMP/demo.sqlite3" AMD_HAPI_BASE_URL= AMD_BACKGROUND_JOBS=0 \
+  python -m uvicorn api.app:app --host 127.0.0.1 --port 8000 --workers 1 --no-access-log
+```
+
+В другом терминале, в активированном окружении:
+
+```bash
+base=http://127.0.0.1:8000
+job=$(curl -fsS -X POST "$base/v1/jobs" \
+  -H 'Content-Type: application/json' -H 'Idempotency-Key: p8-demo-1' \
+  -d '{"operation":"import","parameters":{"observatoryId":"ARS","publicationState":"quasi-def","cadence":"PT1M","components":"xyzf","timeRange":{"start":"2025-01-25T00:00:00Z","stop":"2025-01-25T00:02:00Z"}}}' \
+  | python -c 'import sys,json; print(json.load(sys.stdin)["jobId"])')
+curl -fsS "$base/v1/jobs/$job"
+curl -fsS "$base/v1/jobs/$job/result"
+curl -fsS "$base/v1/jobs/$job/analysis"
+proposal=$(curl -fsS -X POST "$base/v1/jobs/$job/analysis" \
+  | python -c 'import sys,json; print(json.load(sys.stdin)["proposal"]["proposalId"])')
+curl -fsS -X POST "$base/v1/jobs/$job/analysis/$proposal/decision" \
+  -H 'Content-Type: application/json' -d '{"choice":"accept","comment":"Проверены параметры импорта."}'
+curl -fsS "$base/v1/jobs/$job/analysis"
+```
+
+DemoSource возвращает успешный пустой импорт, поэтому рекомендация —
+`review_import_parameters`. До явного анализа proposal равен null;
+после решения его статус Accepted, а исходный Job остаётся Completed.
+В журнале найдите agent.analysis.finished и agent.decision.finished:
+разные correlation_id, одинаковые job_id и proposal_id.
+Для отказа повторите демонстрацию с новым ключом идемпотентности
+и решением reject. Повтор с другим решением для прежнего предложения даёт 409.
+
+Остановите Uvicorn через Ctrl+C. При повторном запуске с той же БД
+предложение и решение доступны через GET analysis.
+
+Приёмочные тесты (локально без PostgreSQL серверные тесты пропускаются):
+
+```bash
+python -m unittest tests.test_p8_agent tests.test_p8_acceptance -v
+AMD_PRINT_P8_EVENTS=1 python -m unittest \
+  tests.test_p8_acceptance.TestP8AcceptanceSQLite.test_real_http_source_unchanged_and_safe_linked_events -v
+```
+
+CI запускает полный набор через `scripts.run_ci_tests` с реальным PostgreSQL 17:
+не допускаются пропущенные тесты и покрытие строк ниже 85%.
+Дополнительный Compose job проверяет запуск и восстановление readiness.
+См. [тестирование](docs/testing.md).
+
 ## Структура проекта
 
 | Путь | Содержание |
@@ -62,7 +121,7 @@ Processing Tool поддерживает демонстрационный мет
 | `api/` | FastAPI, HTTP-схемы, контекст запросов, DemoSource и адаптер HAPI |
 | `core/` | Job, Registry, Dispatcher, события и интерфейсы Tool, источника и хранения |
 | `storage/` | SQLite и PostgreSQL, миграции, общие репозитории и транзакции |
-| `tools/` | Импорт, обработка и чтение наборов |
+| `tools/` | Импорт, обработка, чтение наборов и mock-агент |
 | `tests/` | Модульные, интеграционные и сквозные тесты, HTTP fake и образец BGS |
 | `docs/` | Контракты, примеры, тестирование и ADR |
 | `scripts/` | Проверка покрытия, перенос данных и Compose-приёмка |
