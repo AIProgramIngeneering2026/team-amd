@@ -91,7 +91,7 @@ class TestPostgres(unittest.TestCase):
     def test_migrations_and_failed_initial_transition(self):
         self.db.migrate()
         with self.db.transaction(write=True) as con:
-            self.assertEqual(con.execute("SELECT version FROM schema_migrations").fetchone()["version"], 1)
+            self.assertEqual([row["version"] for row in con.execute("SELECT version FROM schema_migrations ORDER BY version")], [1, 2])
             con.execute("""
                 CREATE FUNCTION reject_start() RETURNS trigger LANGUAGE plpgsql AS $$
                 BEGIN
@@ -203,6 +203,10 @@ class TestPostgres(unittest.TestCase):
                 }}
                 processed = post(legacy, "processed", process)
                 processed_result = legacy.get(result_path(processed)).json()
+                analysis_path = "/v1/jobs/" + raw.json()["jobId"] + "/analysis"
+                proposal = legacy.post(analysis_path).json()["proposal"]
+                decision = legacy.post(analysis_path + "/" + proposal["proposalId"] + "/decision",
+                                       json={"choice": "accept", "comment": "Reviewed"}).json()
             failed_app = create_app(path, HapiHttpSource("http://127.0.0.1:1/hapi",
                 transport=httpx.MockTransport(lambda _: httpx.Response(200, text="invalid MIME"))))
             with TestClient(failed_app) as legacy:
@@ -210,11 +214,11 @@ class TestPostgres(unittest.TestCase):
                 failed_result = legacy.get(result_path(failed))
                 self.assertEqual(failed_result.status_code, 502)
             self.assertEqual(migrate_sqlite(path, self.db),
-                             {"jobs": 3, "datasets": 2, "idempotency_keys": 3})
+                             {"jobs": 3, "datasets": 2, "idempotency_keys": 3, "agent_proposals": 1})
             with self.assertRaisesRegex(MigrationError, "empty"):
                 migrate_sqlite(path, self.db)
             with closing(sqlite3.connect(path)) as source, self.db.transaction() as destination:
-                for table in ("jobs", "datasets", "idempotency_keys"):
+                for table in ("jobs", "datasets", "idempotency_keys", "agent_proposals"):
                     left = source.execute(f"SELECT * FROM {table}").fetchall()
                     right = [tuple(row.values()) for row in destination.execute(f"SELECT * FROM {table}")]
                     self.assertEqual(set(left), set(right))
@@ -224,6 +228,7 @@ class TestPostgres(unittest.TestCase):
                 self.assertEqual(post(client, "processed", process).json(), processed.json())
                 self.assertEqual(post(client, "failed").json(), failed.json())
                 self.assertEqual(client.get(result_path(raw)).json(), raw_result)
+                self.assertEqual(client.get(analysis_path).json(), decision)
                 self.assertEqual(client.get(result_path(processed)).json(), processed_result)
                 self.assertEqual(client.get(result_path(failed)).json(), failed_result.json())
             self.assertEqual(unused.calls, 0)

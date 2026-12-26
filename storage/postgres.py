@@ -52,7 +52,7 @@ class PostgresDatabase:
             self._dsn, autocommit=True, connect_timeout=2
         )
         try:
-            await connection.execute("SELECT 1 FROM jobs, datasets, idempotency_keys, schema_migrations LIMIT 0")
+            await connection.execute("SELECT 1 FROM jobs, datasets, idempotency_keys, schema_migrations, agent_proposals LIMIT 0")
             cursor = await connection.execute("SELECT current_setting('transaction_read_only') = 'off'")
             if not (await cursor.fetchone())[0]:
                 raise RuntimeError("The database session is read-only")
