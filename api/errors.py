@@ -6,6 +6,11 @@ from api.schemas import ErrorResponse
 
 # Never serialize exceptions or user-controlled input into the error envelope.
 ERRORS = {
+    'analysis_unsupported_operation': (422, 'Analysis is supported only for import Jobs'),
+    'proposal_not_found': (404, 'Proposal not found'),
+    'decision_conflict': (409, 'A different decision already exists'),
+    'agent_invalid_response': (502, 'Invalid agent response'),
+    'agent_timeout': (503, 'Agent timed out'),
     'job_not_found': (404, 'Job not found'),
     'dataset_not_found': (404, 'Dataset not found'),
     'raw_dataset_not_found': (404, 'Raw dataset not found'),

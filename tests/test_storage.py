@@ -22,9 +22,9 @@ class TestP4Storage(unittest.TestCase):
     def test_migrations_empty_and_repeat(self):
         db=Database(self.path); db.migrate(); db.migrate()
         with db.transaction() as con:
-            self.assertEqual([r[0] for r in con.execute('SELECT version FROM schema_migrations')],[1])
+            self.assertEqual([r[0] for r in con.execute('SELECT version FROM schema_migrations ORDER BY version')],[1,2])
             tables={r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            self.assertTrue({'jobs','datasets','idempotency_keys','schema_migrations'} <= tables)
+            self.assertTrue({'jobs','datasets','idempotency_keys','schema_migrations','agent_proposals'} <= tables)
             self.assertEqual(con.execute('PRAGMA foreign_keys').fetchone()[0],1)
 
     def test_migrations_when_sql_is_incomplete_roll_back_schema_and_ledger(self):

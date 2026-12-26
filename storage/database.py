@@ -42,7 +42,7 @@ class Database:
         # Opening in read-only mode prevents the probe from creating a missing database.
         uri = Path(self.path).resolve().as_uri() + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True, timeout=0.5)) as connection:
-            connection.execute("SELECT 1 FROM jobs, datasets, idempotency_keys, schema_migrations LIMIT 0")
+            connection.execute("SELECT 1 FROM jobs, datasets, idempotency_keys, schema_migrations, agent_proposals LIMIT 0")
 
     def lock_job_key(self, connection, key):
         # BEGIN IMMEDIATE already serializes SQLite writers.

@@ -21,6 +21,10 @@ from tools.query_tool import QueryTool
 from api.errors import RESPONSES, error_body, install_handlers
 from api.schemas import JobRequest, JobResponse, QueryRequest, DatasetDetail, DatasetPage, HealthResponse
 from api.source import DemoSource
+from api.agent_service import AgentService
+from api.agent_schemas import AnalysisResponse, OperatorDecisionRequest
+from storage.agent_proposals import SqlAgentProposalRepository
+from tools.agent_tool import MockAgentTool
 from api.hapi_http import HapiHttpSource
 from api.request_context import CorrelationMiddleware
 
@@ -46,7 +50,7 @@ def public_job(job, initial=False):
     return body
 
 
-def create_app(db_path=None, source=None, *, database_url=None, background_jobs=None):
+def create_app(db_path=None, source=None, *, database_url=None, background_jobs=None, agent_tool=None):
     if db_path is not None and database_url is not None:
         raise ValueError("Select either a SQLite path or a PostgreSQL URL")
     if db_path is not None:
@@ -61,6 +65,8 @@ def create_app(db_path=None, source=None, *, database_url=None, background_jobs=
         background_jobs = mode == "1"
     jobs = SqlJobRepository(db)
     datasets = SqlDatasetRepository(db, jobs)
+    proposals = SqlAgentProposalRepository(db)
+    agent = AgentService(jobs, datasets, proposals, MockAgentTool() if agent_tool is None else agent_tool)
     registry = Registry()
     if source is None:
         hapi_url = os.environ.get('AMD_HAPI_BASE_URL')
@@ -93,6 +99,7 @@ def create_app(db_path=None, source=None, *, database_url=None, background_jobs=
     app = FastAPI(title='AMD Geomagnetic API',version='1.0.0',lifespan=lifespan,debug=False)
     app.state.db, app.state.jobs, app.state.datasets = db,jobs,datasets
     app.state.dispatcher = dispatcher
+    app.state.agent = agent
     install_handlers(app)
     app.add_middleware(CorrelationMiddleware)
 
@@ -151,6 +158,30 @@ def create_app(db_path=None, source=None, *, database_url=None, background_jobs=
         if 'items' in result:
             return {'ok':True,'items':[public_dataset(d) for d in result['items']], 'nextCursor':result['next_cursor']}
         return {'ok':True, **public_dataset(result)}
+
+    async def require_empty_body(request):
+        # Disallow caller-supplied context, including a JSON body.
+        async for chunk in request.stream():
+            if chunk:
+                raise DomainError('invalid_parameters', '')
+
+    @app.post('/v1/jobs/{jobId}/analysis', response_model=AnalysisResponse, responses=RESPONSES)
+    async def analyze_job(jobId: str, request: Request):
+        request.state.job_id = jobId
+        await require_empty_body(request)
+        return await agent.analyze(jobId)
+
+    @app.get('/v1/jobs/{jobId}/analysis', response_model=AnalysisResponse, responses=RESPONSES)
+    async def read_analysis(jobId: str, request: Request):
+        request.state.job_id = jobId
+        await require_empty_body(request)
+        return await anyio.to_thread.run_sync(agent.read, jobId)
+
+    @app.post('/v1/jobs/{jobId}/analysis/{proposalId}/decision',
+              response_model=AnalysisResponse, responses=RESPONSES)
+    def decide_analysis(jobId: str, proposalId: str, body: OperatorDecisionRequest, request: Request):
+        request.state.job_id = jobId
+        return agent.decide(jobId, proposalId, body)
 
     return app
 
