@@ -8,6 +8,7 @@ from api.agent_schemas import AgentAdvice, AgentContext, AgentProposal, Analysis
 from api.errors import ERRORS
 from core.contracts import ToolResult
 from core.errors import DomainError
+from core.events import emit
 from core.job import JobKind, JobState
 
 
@@ -106,9 +107,22 @@ class AgentService:
         return None, _storage(self._context, job)
 
     async def analyze(self, job_id):
+        emit('agent.analysis.started', job_id=job_id, operation='import', outcome='started')
+        try:
+            response, created = await self._analyze(job_id)
+        except DomainError as error:
+            emit('agent.analysis.finished', job_id=job_id, operation='import',
+                 outcome='failed', error_code=error.code)
+            raise
+        emit('agent.analysis.finished', job_id=job_id, operation='import',
+             proposal_id=response.proposal.proposalId,
+             outcome='completed' if created else 'replayed')
+        return response
+
+    async def _analyze(self, job_id):
         existing, context = await anyio.to_thread.run_sync(self._prepare, job_id)
         if existing is not None:
-            return self._response(job_id, existing)
+            return self._response(job_id, existing), False
         try:
             with anyio.fail_after(AGENT_TIMEOUT):
                 result = await anyio.to_thread.run_sync(self._run, context, abandon_on_cancel=True)
@@ -118,10 +132,24 @@ class AgentService:
         except Exception:
             raise DomainError('agent_invalid_response', '') from None
         # A timed-out worker has no repository access and cannot reach this write phase.
-        proposal = await anyio.to_thread.run_sync(_storage, self.proposals.save, job_id, advice)
-        return self._response(job_id, proposal)
+        proposal, created = await anyio.to_thread.run_sync(_storage, self.proposals.save, job_id, advice)
+        return self._response(job_id, proposal), created
 
     def decide(self, job_id, proposal_id, body):
+        emit('agent.decision.started', job_id=job_id, operation='import', outcome='started')
+        try:
+            response, changed = self._decide(job_id, proposal_id, body)
+        except DomainError as error:
+            emit('agent.decision.finished', job_id=job_id, operation='import',
+                 proposal_id=proposal_id if error.code == 'decision_conflict' else None,
+                 outcome='failed', error_code=error.code)
+            raise
+        emit('agent.decision.finished', job_id=job_id, operation='import',
+             proposal_id=response.proposal.proposalId, decision=response.proposal.decision.choice,
+             outcome='completed' if changed else 'replayed')
+        return response
+
+    def _decide(self, job_id, proposal_id, body):
         self._job(job_id)
         try:
             body.comment.encode('utf-8')
@@ -129,5 +157,5 @@ class AgentService:
                 raise ValueError('NUL is unsupported by PostgreSQL text')
         except ValueError:
             raise DomainError('invalid_parameters', '') from None
-        proposal = _storage(self.proposals.decide, job_id, proposal_id, body.choice, body.comment)
-        return self._response(job_id, proposal)
+        proposal, changed = _storage(self.proposals.decide, job_id, proposal_id, body.choice, body.comment)
+        return self._response(job_id, proposal), changed

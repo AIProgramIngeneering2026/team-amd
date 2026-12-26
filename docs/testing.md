@@ -57,3 +57,30 @@ CI задан `AMD_TEST_POSTGRES_DSN`. При локальном запуске 
 Покрытие строк составило 94,12%, ветвей — 85,34%, совокупное — 92,20%.
 Проверки CI на Python 3.9 и 3.13 тогда завершились успешно.
 Аудит сценариев сохранён в [материалах П5](p5-ai-review.md).
+
+## Практика 8 — агент и оператор
+
+`python -m unittest tests.test_p8_agent tests.test_p8_acceptance -v` запускает
+тесты публичного API, SQLite и (при заданном AMD_TEST_POSTGRES_DSN)
+PostgreSQL. PostgreSQL-тесты создают и удаляют временные схемы.
+
+| Проверка | Тесты |
+|---|---|
+| Успешный импорт и Failed, accept/reject, неизменные Job и Dataset | test_success_decision_and_restart, test_failed_context_and_rejection, test_real_http_source_unchanged_and_safe_linked_events |
+| Created/Downloading/неизвестный ID, отказ до Tool | test_unknown_active_and_regular_reads_never_invoke_agent, test_guards_and_wrong_proposal |
+| Гонка разных предложений/решений | test_different_concurrent_valid_replies_share_persisted_winner, test_concurrent_proposal_and_decisions |
+| Потеря ответа после commit, повтор с исходным временем | test_lost_decision_response_replayed_exactly_after_restart |
+| Неверные действия, основания, confidence, дополнительные поля, повтор | test_untrusted_response_matrix_rejects_and_allows_retry |
+| Таймаут, поздний ответ, исключение | test_timeout_late_reply_is_not_saved, test_timeout_and_exception_log_safe_reason_and_no_late_write |
+| Ошибка БД и откат | test_storage_failure_rolls_back_and_no_false_success_event |
+| Схема 001 → 002, старые HTTP-операции и restart | test_v1_schema_upgrade_and_restart_preserve_old_client |
+| События и отсутствие утечки | test_real_http_source_unchanged_and_safe_linked_events, test_timeout_and_exception_log_safe_reason_and_no_late_write |
+
+Для просмотра фактических событий запустите тест корреляции с
+`AMD_PRINT_P8_EVENTS=1` (см. README). Контракт сохранён в OpenAPI,
+предыдущие тесты не удалены.
+
+В CI выполняется `python -m coverage run -m scripts.run_ci_tests`:
+этот runner требует AMD_TEST_POSTGRES_DSN, использует общий discovery и
+отклоняет любой пропуск теста. Далее штатная проверка покрытия строк
+>=85%. Матрица Python 3.9/3.13 и Compose smoke остаются обязательными.
